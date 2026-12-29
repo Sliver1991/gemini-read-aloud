@@ -38,13 +38,26 @@ export class AudioPlayer {
     this._setupMediaSession();
   }
 
+  _applySpeed(el) {
+    el.defaultPlaybackRate = this.speed;
+    el.playbackRate = this.speed;
+    el.preservesPitch = true;
+    el.webkitPreservesPitch = true;
+  }
+
   _createAudioEl(tag) {
     const el = new Audio();
     el.preload = 'auto';
-    el.preservesPitch = true;
-    el.webkitPreservesPitch = true;
-    el.playbackRate = this.speed;
+    this._applySpeed(el);
     el.dataset.slot = tag;
+
+    el.addEventListener('loadedmetadata', () => {
+      this._applySpeed(el);
+    });
+
+    el.addEventListener('play', () => {
+      this._applySpeed(el);
+    });
 
     el.addEventListener('ended', () => {
       if (el !== this.activeEl) return;
@@ -127,10 +140,8 @@ export class AudioPlayer {
   setSpeed(speed) {
     const clamped = Math.max(0.5, Math.min(3.0, Number(speed) || 1.0));
     this.speed = clamped;
-    this.elA.playbackRate = clamped;
-    this.elB.playbackRate = clamped;
-    this.elA.preservesPitch = true;
-    this.elB.preservesPitch = true;
+    this._applySpeed(this.elA);
+    this._applySpeed(this.elB);
   }
 
   getCurrentTime() {
@@ -192,8 +203,7 @@ export class AudioPlayer {
     this.lastKnownTimeSec = Math.max(0, startSec);
 
     const el = this.activeEl;
-    el.playbackRate = this.speed;
-    el.preservesPitch = true;
+    this._applySpeed(el);
 
     const safeSeek = await this._loadAndSeek(el, this.fullUrl, startSec);
     if (durationSec <= 0 && Number.isFinite(el.duration)) {
@@ -202,6 +212,7 @@ export class AudioPlayer {
     this.lastKnownTimeSec = safeSeek;
 
     if (autoStart) {
+      this._applySpeed(el);
       await el.play();
       this._setPlaybackState('playing');
     } else {
@@ -247,11 +258,11 @@ export class AudioPlayer {
     this.totalDurationSec = Math.max(this.totalDurationSec, sliceStartSec + sliceDurSec);
 
     const el = this.activeEl;
-    el.playbackRate = this.speed;
-    el.preservesPitch = true;
+    this._applySpeed(el);
     await this._loadAndSeek(el, url, 0);
 
     if (autoStart) {
+      this._applySpeed(el);
       await el.play();
       this._setPlaybackState('playing');
     } else {
@@ -312,10 +323,10 @@ export class AudioPlayer {
     if (this.segmentQueue.length === 0 || this.nextSegment) return;
     const seg = this.segmentQueue.shift();
     this.nextSegment = seg;
+    this._applySpeed(this.nextEl);
     this.nextEl.src = seg.url;
-    this.nextEl.playbackRate = this.speed;
-    this.nextEl.preservesPitch = true;
     this.nextEl.load();
+    this._applySpeed(this.nextEl);
   }
 
   _playNextSegment() {
@@ -354,8 +365,7 @@ export class AudioPlayer {
     oldEl.pause();
     oldEl.removeAttribute('src');
 
-    this.activeEl.playbackRate = this.speed;
-    this.activeEl.preservesPitch = true;
+    this._applySpeed(this.activeEl);
     this.activeEl.play().then(() => {
       if (this.state !== 'paused') {
         this._setPlaybackState('playing');
@@ -418,12 +428,12 @@ export class AudioPlayer {
     this.totalDurationSec = durationSec;
 
     const el = this.activeEl;
-    el.playbackRate = this.speed;
-    el.preservesPitch = true;
+    this._applySpeed(el);
     const safeSeek = await this._loadAndSeek(el, url, resumeAtSec);
     this.lastKnownTimeSec = safeSeek;
 
     if (autoPlay && safeSeek < Math.max(0, durationSec - 0.08)) {
+      this._applySpeed(el);
       await el.play().catch(() => {});
       this._setPlaybackState('playing');
     } else if (safeSeek >= Math.max(0, durationSec - 0.08)) {
@@ -452,8 +462,7 @@ export class AudioPlayer {
       this._setPlaybackState('loading');
       return true;
     }
-    this.activeEl.playbackRate = this.speed;
-    this.activeEl.preservesPitch = true;
+    this._applySpeed(this.activeEl);
     await this.activeEl.play();
     this._setPlaybackState('playing');
     return true;
@@ -476,8 +485,7 @@ export class AudioPlayer {
       await this._seekElement(this.activeEl, safeSeek);
       this.lastKnownTimeSec = safeSeek;
       if (shouldPlay) {
-        this.activeEl.playbackRate = this.speed;
-        this.activeEl.preservesPitch = true;
+        this._applySpeed(this.activeEl);
         await this.activeEl.play();
         this._setPlaybackState('playing');
       } else {
@@ -539,8 +547,10 @@ export class AudioPlayer {
       el.addEventListener('error', finish, { once: true });
       el.src = url;
       el.load();
+      this._applySpeed(el);
     });
 
+    this._applySpeed(el);
     const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : this.totalDurationSec;
     if (dur > 0 && this.totalDurationSec <= 0) {
       this.totalDurationSec = dur;
