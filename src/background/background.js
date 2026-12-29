@@ -406,6 +406,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const res = await sendToOffscreen({
           type: MSG.OFFSCREEN_SEEK,
           seekSec: msg.seekSec,
+          paraIndex: msg.paraIndex,
+          charOffset: msg.charOffset,
           autoStart: msg.autoStart,
         });
         if (!res?.ok) return { ok: false, needsReload: true };

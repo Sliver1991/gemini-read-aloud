@@ -20,6 +20,8 @@ let activeStreamAbort = null;
 let prefetchAbort = null;
 let activeBatchKey = null;
 let activeSessionId = 0;
+let currentAlignment = null;
+let activeStreamState = null; // tracks live received PCM for mid-stream seeks (0 extra API calls)
 
 function notifyBackground(message) {
   chrome.runtime.sendMessage(message).catch(() => {});
@@ -63,6 +65,7 @@ function abortActiveStream() {
     activeStreamAbort.abort();
     activeStreamAbort = null;
   }
+  activeStreamState = null;
 }
 
 function abortPrefetch() {
@@ -103,6 +106,7 @@ async function handlePlayBatch(msg) {
   // 1. Check IndexedDB cache first (model-agnostic!)
   const cached = await getCachedBatch(batchKey).catch(() => null);
   if (cached?.wavBlob) {
+    currentAlignment = cached.alignment || null;
     let startSec = Number.isFinite(explicitSeekSec) ? explicitSeekSec : 0;
     if (!Number.isFinite(explicitSeekSec) && seekParaIndex !== undefined && cached.alignment) {
       const t = lookupCharTime(cached.alignment, seekParaIndex, seekCharOffset || 0);
@@ -132,8 +136,11 @@ async function handlePlayBatch(msg) {
   }
 
   // 2. Cache miss: stream from Gemini TTS with 3-tier fallback
-  const estDurationSec = Math.max(2, batch.totalWords / BATCH_LIMITS.ESTIMATED_WORDS_PER_SEC);
-  const estAlignment = buildEstimatedAlignment(batch.items, estDurationSec);
+  // Use pause-aware weight model instead of flat 150 WPM so highlights don't race ahead
+  let estAlignment = buildEstimatedAlignment(batch.items, 0);
+  let estDurationSec = estAlignment.totalDurationSec;
+  currentAlignment = estAlignment;
+
   notifyBackground({
     type: MSG.OFFSCREEN_ALIGNMENT_READY,
     batchKey,
@@ -158,6 +165,24 @@ async function handlePlayBatch(msg) {
   };
   let streamTierInfo = null;
 
+  const streamState = {
+    batchKey,
+    sessionId: activeSessionId,
+    batch,
+    receivedChunks: [],
+    receivedBytes: 0,
+    pendingSeekSec: null,
+    pendingSeekAutoStart: true,
+    get format() { return activeFormat; },
+    get emittedSec() { return emittedSec; },
+    set emittedSec(v) { emittedSec = v; },
+    clearPending() {
+      pendingChunks = [];
+      pendingBytes = 0;
+    },
+  };
+  activeStreamState = streamState;
+
   const flushSegment = (cutByteCount) => {
     const merged = concatUint8Arrays(pendingChunks);
     const segPcm = merged.subarray(0, cutByteCount);
@@ -178,6 +203,42 @@ async function handlePlayBatch(msg) {
     emittedSec += segDur;
     pendingChunks = leftover.byteLength > 0 ? [leftover] : [];
     pendingBytes = leftover.byteLength;
+  };
+
+  const applyPendingForwardSeekIfReady = () => {
+    if (streamState.pendingSeekSec === null) return false;
+    const frameBytes = activeFormat.numChannels * (activeFormat.bitsPerSample / 8);
+    const bytesPerSec = activeFormat.sampleRate * frameBytes;
+    const bufferedSec = streamState.receivedBytes / bytesPerSec;
+    if (bufferedSec < streamState.pendingSeekSec + 0.6) return false;
+
+    const targetSec = streamState.pendingSeekSec;
+    const wantAutoStart = streamState.pendingSeekAutoStart;
+    streamState.pendingSeekSec = null;
+
+    const fullSoFar = concatUint8Arrays(streamState.receivedChunks);
+    const startByte = Math.max(0, Math.floor(targetSec * bytesPerSec)) & ~(frameBytes - 1);
+    const slicePcm = fullSoFar.subarray(startByte);
+    if (slicePcm.byteLength <= frameBytes) return false;
+
+    const actualStartSec = startByte / bytesPerSec;
+    const sliceDurSec = slicePcm.byteLength / bytesPerSec;
+    const wavBytes = pcmChunksToWavBytes(
+      [slicePcm],
+      activeFormat.sampleRate,
+      activeFormat.numChannels,
+      activeFormat.bitsPerSample
+    );
+    emittedSec = bufferedSec;
+    pendingChunks = [];
+    pendingBytes = 0;
+    player.seekStreamingToSlice(
+      new Blob([wavBytes], { type: 'audio/wav' }),
+      actualStartSec,
+      sliceDurSec,
+      { autoStart: wantAutoStart }
+    ).catch(() => {});
+    return true;
   };
 
   try {
@@ -224,12 +285,37 @@ async function handlePlayBatch(msg) {
           numChannels: part.numChannels,
           bitsPerSample: part.bitsPerSample,
         };
+        streamState.receivedChunks.push(part.pcmBytes);
+        streamState.receivedBytes += part.pcmBytes.byteLength;
         pendingChunks.push(part.pcmBytes);
         pendingBytes += part.pcmBytes.byteLength;
 
-        const minSeg = emittedSec === 0 ? 1.8 : BATCH_LIMITS.MIN_SEGMENT_SEC;
         const bytesPerSec =
           activeFormat.sampleRate * activeFormat.numChannels * (activeFormat.bitsPerSample / 8);
+        const receivedSec = streamState.receivedBytes / bytesPerSec;
+
+        // Extend estimated duration smoothly if narration runs slower than prior so highlight won't peg early
+        if (receivedSec > estDurationSec * 0.9) {
+          estDurationSec = Math.max(receivedSec * 1.25, estDurationSec + 10);
+          estAlignment = buildEstimatedAlignment(batch.items, estDurationSec);
+          currentAlignment = estAlignment;
+          notifyBackground({
+            type: MSG.OFFSCREEN_ALIGNMENT_READY,
+            batchKey,
+            sessionId: activeSessionId,
+            alignment: estAlignment,
+            durationSec: estDurationSec,
+            source: 'streaming',
+          });
+        }
+
+        // If user sought forward inside this still-streaming batch, jump as soon as audio arrives
+        if (streamState.pendingSeekSec !== null) {
+          applyPendingForwardSeekIfReady();
+          return;
+        }
+
+        const minSeg = emittedSec === 0 ? 1.8 : BATCH_LIMITS.MIN_SEGMENT_SEC;
         if (pendingBytes >= minSeg * bytesPerSec) {
           const merged = concatUint8Arrays(pendingChunks);
           const cutOffset = findSilenceCutByteOffset(
@@ -255,8 +341,14 @@ async function handlePlayBatch(msg) {
       return { ok: false, aborted: true };
     }
 
-    // Flush remaining trailing PCM segment
-    if (pendingBytes > 0) {
+    const pendingSeek = streamState.pendingSeekSec;
+    const pendingAutoStart = streamState.pendingSeekAutoStart;
+    if (activeStreamState === streamState) {
+      activeStreamState = null;
+    }
+
+    // Flush remaining trailing PCM segment (only if no pending forward seek supersedes it)
+    if (pendingSeek === null && pendingBytes > 0) {
       const frameBytes = result.numChannels * (result.bitsPerSample / 8);
       const aligned = pendingBytes - (pendingBytes % frameBytes);
       if (aligned > 0) flushSegment(aligned);
@@ -282,6 +374,7 @@ async function handlePlayBatch(msg) {
       minSilenceSec: 0.08,
     });
     const alignment = alignBatch(batch.items, silences, totalDurationSec);
+    currentAlignment = alignment;
 
     // Save to IndexedDB (model-agnostic cache key)
     putCachedBatch({
@@ -292,8 +385,16 @@ async function handlePlayBatch(msg) {
       tierId: result.tierId,
     }).catch((err) => console.warn('[GeminiReadAloud] Cache write failed:', err));
 
-    // Upgrade player to full WAV for instant gapless seeking
-    player.finishStreamingWithFullWav(fullWavBlob, totalDurationSec);
+    // Upgrade player to full WAV for instant gapless seeking (or apply deferred forward seek)
+    if (pendingSeek !== null) {
+      await player.loadFullWav(fullWavBlob, {
+        startSec: Math.min(pendingSeek, Math.max(0, totalDurationSec - 0.05)),
+        durationSec: totalDurationSec,
+        autoStart: pendingAutoStart,
+      });
+    } else {
+      player.finishStreamingWithFullWav(fullWavBlob, totalDurationSec);
+    }
 
     notifyBackground({
       type: MSG.OFFSCREEN_QUOTA_EVENT,
@@ -332,6 +433,9 @@ async function handlePlayBatch(msg) {
   } finally {
     if (activeStreamAbort === controller) {
       activeStreamAbort = null;
+    }
+    if (activeStreamState === streamState) {
+      activeStreamState = null;
     }
   }
 }
@@ -439,9 +543,70 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         abortPrefetch();
         player.stop();
         activeBatchKey = null;
+        currentAlignment = null;
         return { ok: true };
       case MSG.OFFSCREEN_SEEK: {
-        const ok = await player.seek(msg.seekSec, { autoStart: msg.autoStart });
+        // Recompute exact seekSec from the latest alignment if paraIndex is provided
+        let targetSec = msg.seekSec;
+        if (msg.paraIndex !== undefined && currentAlignment) {
+          const recomputed = lookupCharTime(currentAlignment, msg.paraIndex, msg.charOffset || 0);
+          if (recomputed !== null) targetSec = recomputed;
+        }
+        const autoStart = msg.autoStart;
+
+        // 1. Full WAV ready (or pending upgrade): instant gapless seek
+        if (player.mode === 'full' || player.pendingFullUpgrade) {
+          const ok = await player.seek(targetSec, { autoStart });
+          return { ok };
+        }
+
+        // 2. Actively streaming: seek inside already-downloaded PCM OR queue forward seek (0 extra API calls!)
+        if (player.mode === 'streaming' && activeStreamState) {
+          const st = activeStreamState;
+          const fmt = st.format;
+          const frameBytes = fmt.numChannels * (fmt.bitsPerSample / 8);
+          const bytesPerSec = fmt.sampleRate * frameBytes;
+          const bufferedSec = st.receivedBytes / bytesPerSec;
+
+          if (targetSec < bufferedSec - 0.15 && st.receivedChunks.length > 0) {
+            st.pendingSeekSec = null;
+            const fullSoFar = concatUint8Arrays(st.receivedChunks);
+            const startByte = Math.max(0, Math.floor(targetSec * bytesPerSec)) & ~(frameBytes - 1);
+            const slicePcm = fullSoFar.subarray(startByte);
+            if (slicePcm.byteLength > frameBytes) {
+              const actualStartSec = startByte / bytesPerSec;
+              const sliceDurSec = slicePcm.byteLength / bytesPerSec;
+              const wavBytes = pcmChunksToWavBytes(
+                [slicePcm],
+                fmt.sampleRate,
+                fmt.numChannels,
+                fmt.bitsPerSample
+              );
+              st.emittedSec = bufferedSec;
+              st.clearPending();
+              await player.seekStreamingToSlice(
+                new Blob([wavBytes], { type: 'audio/wav' }),
+                actualStartSec,
+                sliceDurSec,
+                { autoStart: autoStart === null ? player.state === 'playing' : autoStart }
+              );
+              return { ok: true };
+            }
+          }
+
+          // Target is ahead in the same still-downloading batch -> wait for bytes instead of restarting!
+          st.pendingSeekSec = targetSec;
+          st.pendingSeekAutoStart = autoStart === null ? player.state !== 'paused' : autoStart;
+          if (st.pendingSeekAutoStart) {
+            player.elA.pause();
+            player.elB.pause();
+            player.waitingForNextSegment = true;
+            player._setPlaybackState('loading');
+          }
+          return { ok: true, buffering: true };
+        }
+
+        const ok = await player.seek(targetSec, { autoStart });
         return { ok };
       }
       case MSG.OFFSCREEN_SET_SPEED:

@@ -122,15 +122,14 @@
       const pos = wordStarts[w];
       const rect = getVisualLineTop(paragraph, pos);
       if (!rect) continue;
-      const bucketY = Math.round(rect.top / 6);
+      const lineBreakThreshold = Math.max(6, (rect.height || 14) * 0.45);
 
-      if (!currentLine || Math.abs(bucketY - currentLine.bucketY) >= 2) {
+      if (!currentLine || Math.abs(rect.top - currentLine.top) > lineBreakThreshold) {
         if (currentLine) {
           currentLine.endChar = pos;
           lines.push(currentLine);
         }
         currentLine = {
-          bucketY,
           top: rect.top,
           bottom: rect.bottom,
           startChar: pos,

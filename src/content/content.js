@@ -57,8 +57,21 @@
 
   function lookupTime(alignment, currentSec) {
     if (!alignment?.items?.length) return null;
-    const t = Math.max(0, Math.min(currentSec, alignment.totalDurationSec || currentSec));
+    const rawT = Math.max(0, Math.min(currentSec, alignment.totalDurationSec || currentSec));
+    // Small audio-output latency compensation so highlight tracks what you actually hear
+    const t = Math.max(0, rawT - 0.08);
     const items = alignment.items;
+
+    // Hold item 0 start during leading silence
+    if (t < items[0].startSec) {
+      const firstS = items[0].sentences?.[0] || { startChar: 0 };
+      return {
+        paraIndex: items[0].paraIndex,
+        charOffsetInPara: (items[0].charOffsetInPara ?? 0) + (firstS.startChar ?? 0),
+        progressRatio: alignment.totalDurationSec > 0 ? rawT / alignment.totalDurationSec : 0,
+      };
+    }
+
     let lo = 0;
     let hi = items.length - 1;
     while (lo < hi) {
@@ -79,18 +92,26 @@
       }
       sIdx = slo;
     }
-    const s = sentences[sIdx] || { startChar: 0, endChar: 0, startSec: item.startSec, endSec: item.endSec };
-    const ratio = Math.max(0, Math.min(1, (t - s.startSec) / Math.max(0.01, s.endSec - s.startSec)));
+    const s = sentences[sIdx] || {
+      startChar: 0,
+      endChar: 0,
+      startSec: item.startSec,
+      speechEndSec: item.speechEndSec ?? item.endSec,
+      endSec: item.endSec,
+    };
+    const activeEnd = s.speechEndSec ?? s.endSec;
+    const ratio = Math.max(0, Math.min(1, (t - s.startSec) / Math.max(0.01, activeEnd - s.startSec)));
     const localOffset = Math.round(s.startChar + ratio * (s.endChar - s.startChar));
     return {
       paraIndex: item.paraIndex,
       charOffsetInPara: (item.charOffsetInPara ?? 0) + localOffset,
-      progressRatio: alignment.totalDurationSec > 0 ? t / alignment.totalDurationSec : 0,
+      progressRatio: alignment.totalDurationSec > 0 ? rawT / alignment.totalDurationSec : 0,
     };
   }
 
   function lookupCharTime(alignment, paraIndex, charOffsetInPara = 0) {
     if (!alignment?.items?.length) return null;
+    const preRoll = 0.04;
     const matching = alignment.items.filter((it) => it.paraIndex === paraIndex);
     if (matching.length === 0) return null;
     let item = matching[0];
@@ -98,22 +119,37 @@
       for (const m of matching) {
         const base = m.charOffsetInPara ?? 0;
         const lastS = m.sentences[m.sentences.length - 1];
-        if (charOffsetInPara >= base && charOffsetInPara <= base + (lastS ? lastS.endChar : 0)) {
+        const maxEnd = m.endCharOffsetInPara ?? (base + (lastS ? lastS.endChar : 0));
+        if (charOffsetInPara >= base && charOffsetInPara <= maxEnd) {
           item = m;
           break;
         }
       }
     }
     const local = Math.max(0, charOffsetInPara - (item.charOffsetInPara ?? 0));
-    if (local === 0 || !item.sentences?.length) return item.startSec;
+    if (local === 0 || !item.sentences?.length) return Math.max(0, item.startSec - preRoll);
     for (const s of item.sentences) {
       if (local <= s.endChar) {
-        if (local <= s.startChar) return s.startSec;
+        if (local <= s.startChar) return Math.max(0, s.startSec - preRoll);
+        const activeEnd = s.speechEndSec ?? s.endSec;
         const r = (local - s.startChar) / Math.max(1, s.endChar - s.startChar);
-        return s.startSec + r * (s.endSec - s.startSec);
+        return Math.max(0, s.startSec + r * (activeEnd - s.startSec) - preRoll);
       }
     }
-    return item.startSec;
+    return Math.max(0, item.startSec - preRoll);
+  }
+
+  function isPositionInActiveBatch(paraIndex, charOffset = 0) {
+    const ab = state.activeBatch;
+    if (!ab?.alignment || paraIndex < ab.startParaIndex || paraIndex > ab.endParaIndex) return false;
+    const matches = (ab.alignment.items || []).filter((it) => it.paraIndex === paraIndex);
+    if (matches.length === 0) return false;
+    if (matches.length === 1 && matches[0].charOffsetInPara === 0) return true;
+    return matches.some((m) => {
+      const base = m.charOffsetInPara ?? 0;
+      const maxEnd = m.endCharOffsetInPara ?? Infinity;
+      return charOffset >= base && charOffset <= maxEnd;
+    });
   }
 
   function getParagraphByIndex(paraIndex) {
@@ -226,13 +262,8 @@
     ensureExtracted();
     const clampedIdx = Math.max(0, Math.min(paraIndex, Math.max(0, (state.extraction?.paragraphs?.length || 1) - 1)));
 
-    // 0-request seek if target is inside currently loaded/aligned batch!
-    if (
-      state.activeBatch?.alignment &&
-      !state.activeBatch.alignment.isEstimated &&
-      clampedIdx >= state.activeBatch.startParaIndex &&
-      clampedIdx <= state.activeBatch.endParaIndex
-    ) {
+    // 0-request seek if target is inside currently loaded or streaming batch!
+    if (isPositionInActiveBatch(clampedIdx, charOffset)) {
       const seekSec = lookupCharTime(state.activeBatch.alignment, clampedIdx, charOffset);
       if (seekSec !== null) {
         state.currentParaIndex = clampedIdx;
@@ -244,10 +275,12 @@
         const seekRes = await sendMsg({
           type: MSG.SEEK,
           seekSec,
+          paraIndex: clampedIdx,
+          charOffset,
           autoStart,
         });
         if (seekRes?.ok) {
-          setStatus(autoStart ? 'playing' : 'paused');
+          setStatus(seekRes.buffering ? 'loading' : (autoStart ? 'playing' : 'paused'));
           return;
         }
         // If Chrome tore down offscreen after >30s pause, rehydrate from IndexedDB at exact seekSec (0 API calls!)
@@ -282,17 +315,18 @@
     ns.highlighter.resumeAutoScrollNow();
     highlightCurrent(true);
 
-    // If inside active batch, also seek paused audio so pressing Play resumes instantaneously
-    if (
-      state.activeBatch?.alignment &&
-      !state.activeBatch.alignment.isEstimated &&
-      clampedIdx >= state.activeBatch.startParaIndex &&
-      clampedIdx <= state.activeBatch.endParaIndex
-    ) {
+    // If inside active batch (streaming or fully cached), seek paused audio so Play resumes instantaneously
+    if (isPositionInActiveBatch(clampedIdx, charOffset)) {
       const seekSec = lookupCharTime(state.activeBatch.alignment, clampedIdx, charOffset);
       if (seekSec !== null) {
         state.lastTimeSec = seekSec;
-        await sendMsg({ type: MSG.SEEK, seekSec, autoStart: false });
+        await sendMsg({
+          type: MSG.SEEK,
+          seekSec,
+          paraIndex: clampedIdx,
+          charOffset,
+          autoStart: false,
+        });
       }
     } else {
       // Stage cursor outside batch WITHOUT spending an API call until user hits Play!

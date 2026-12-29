@@ -10,9 +10,31 @@
 
   const BLOCK_TAGS = new Set([
     'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'DT', 'DD', 'PRE', 'FIGCAPTION',
+    'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'UL', 'OL', 'DL', 'TABLE', 'THEAD', 'TBODY',
+    'TFOOT', 'TR', 'TD', 'TH', 'FIGURE', 'DETAILS', 'SUMMARY', 'FIELDSET', 'ADDRESS',
+  ]);
+
+  const BLOCK_DISPLAY_VALUES = new Set([
+    'block', 'flex', 'grid', 'list-item', 'table', 'table-row', 'table-cell', 'flow-root',
   ]);
 
   const HEADING_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+
+  function isBlockElement(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    if (BLOCK_TAGS.has(el.tagName)) return true;
+    const style = globalThis.getComputedStyle(el);
+    return Boolean(style && BLOCK_DISPLAY_VALUES.has(style.display));
+  }
+
+  function hasBlockDescendant(el, strictMode) {
+    for (const child of el.children) {
+      if (shouldSkipElement(child, strictMode)) continue;
+      if (isBlockElement(child)) return true;
+      if (hasBlockDescendant(child, strictMode)) return true;
+    }
+    return false;
+  }
 
   const SKIP_CLASS_ID_RE =
     /\b(nav|navbar|sidebar|footer|cookie|consent|banner|breadcrumb|menu|toc|comment-form|share-buttons|social-share|ad-slot|advert|popup|modal|toolbar|pagination)\b/i;
@@ -121,35 +143,79 @@
     };
   }
 
-  function hasBlockChildren(el) {
-    for (const child of el.children) {
-      if (BLOCK_TAGS.has(child.tagName) || child.tagName === 'DIV' || child.tagName === 'SECTION' || child.tagName === 'ARTICLE') {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /**
-   * Extracts one or more paragraphs from a block element (splitting on double <br><br>
-   * common in webnovel / blog chapters).
+   * Extracts one or more paragraphs from a leaf block element:
+   * - Splits on double <br><br>
+   * - Splits on single <br> when a block holds substantial multi-line text (>180 chars)
+   * - Splits on '\n' inside CSS white-space: pre / pre-wrap / pre-line text nodes
    */
   function extractBlockSegments(blockEl, strictMode) {
+    const style = globalThis.getComputedStyle(blockEl);
+    const preserveNewlines =
+      style && (style.whiteSpace === 'pre' || style.whiteSpace === 'pre-wrap' || style.whiteSpace === 'pre-line');
+
+    // Detect whether block uses <br><br> vs single <br> paragraph breaks
+    let hasDoubleBr = false;
+    let brCountTotal = 0;
+    let prevBr = false;
+    const scanBr = (n) => {
+      if (n.nodeType === Node.TEXT_NODE) {
+        if ((n.nodeValue || '').trim().length > 0) prevBr = false;
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        if (n.tagName === 'BR') {
+          brCountTotal += 1;
+          if (prevBr) hasDoubleBr = true;
+          prevBr = true;
+        } else if (!shouldSkipElement(n, strictMode)) {
+          for (const c of n.childNodes) scanBr(c);
+        }
+      }
+    };
+    scanBr(blockEl);
+    const splitSingleBr = !hasDoubleBr && brCountTotal > 0 && (blockEl.textContent || '').trim().length > 180;
+
     const groups = [[]];
     let consecutiveBr = 0;
 
+    const pushTextNode = (node) => {
+      const val = node.nodeValue || '';
+      if (!val.length) return;
+      if (!preserveNewlines || !val.includes('\n')) {
+        if (val.trim().length > 0) consecutiveBr = 0;
+        groups[groups.length - 1].push({ node, start: 0, end: val.length });
+        return;
+      }
+      // Split on newlines while keeping exact TextNode character offsets
+      let cursor = 0;
+      while (cursor < val.length) {
+        const nl = val.indexOf('\n', cursor);
+        if (nl === -1) {
+          const part = val.slice(cursor);
+          if (part.trim().length > 0) consecutiveBr = 0;
+          groups[groups.length - 1].push({ node, start: cursor, end: val.length });
+          break;
+        }
+        if (nl > cursor) {
+          const part = val.slice(cursor, nl);
+          if (part.trim().length > 0) consecutiveBr = 0;
+          groups[groups.length - 1].push({ node, start: cursor, end: nl });
+        }
+        if (groups[groups.length - 1].length > 0) {
+          groups.push([]);
+        }
+        cursor = nl + 1;
+      }
+    };
+
     const walkInline = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
-        if ((node.nodeValue || '').trim().length > 0) consecutiveBr = 0;
-        if ((node.nodeValue || '').length > 0) {
-          groups[groups.length - 1].push({ node, start: 0, end: node.nodeValue.length });
-        }
+        pushTextNode(node);
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
       if (node.tagName === 'BR') {
         consecutiveBr += 1;
-        if (consecutiveBr >= 2 && groups[groups.length - 1].length > 0) {
+        if ((splitSingleBr || consecutiveBr >= 2) && groups[groups.length - 1].length > 0) {
           groups.push([]);
         }
         return;
@@ -174,40 +240,25 @@
     const visit = (el) => {
       if (shouldSkipElement(el, strictMode)) return;
 
-      if (BLOCK_TAGS.has(el.tagName)) {
-        // Handle nested list items/blockquotes cleanly
-        const containsNestedBlock = Array.from(el.children).some((c) => BLOCK_TAGS.has(c.tagName));
-        if (!containsNestedBlock) {
-          if (!isElementVisible(el)) return;
-          const isHeading = HEADING_TAGS.has(el.tagName);
-          const groups = extractBlockSegments(el, strictMode);
-          for (const g of groups) {
-            const para = buildParagraphFromSegments(g, paragraphs.length, isHeading);
-            if (para) {
-              for (const seg of para.segments) seenNodes.add(seg.node);
-              paragraphs.push(para);
-            }
-          }
-          return;
-        }
-      }
+      const isBlock = isBlockElement(el);
+      const hasNestedBlock = hasBlockDescendant(el, strictMode);
 
-      // Leaf DIV / container with direct readable text (e.g. webnovels using <div>...<br><br>...</div>)
-      if (!hasBlockChildren(el) && (el.tagName === 'DIV' || el.tagName === 'SECTION' || el.tagName === 'ARTICLE' || el.tagName === 'MAIN')) {
-        if (isElementVisible(el)) {
-          const groups = extractBlockSegments(el, strictMode);
-          for (const g of groups) {
-            const para = buildParagraphFromSegments(g, paragraphs.length, false);
-            if (para && para.text.length >= 2) {
-              for (const seg of para.segments) seenNodes.add(seg.node);
-              paragraphs.push(para);
-            }
+      // Leaf block element (including custom elements styled display:block/flex/grid)
+      if (isBlock && !hasNestedBlock) {
+        if (!isElementVisible(el)) return;
+        const isHeading = HEADING_TAGS.has(el.tagName);
+        const groups = extractBlockSegments(el, strictMode);
+        for (const g of groups) {
+          const para = buildParagraphFromSegments(g, paragraphs.length, isHeading);
+          if (para && (para.text.length >= 2 || isHeading)) {
+            for (const seg of para.segments) seenNodes.add(seg.node);
+            paragraphs.push(para);
           }
         }
         return;
       }
 
-      // Mixed container: collect consecutive inline/text children between block children
+      // Mixed or container element: NEVER flatten children that are or contain block elements!
       let inlineBuffer = [];
       let brCount = 0;
       const flushBuffer = () => {
@@ -221,6 +272,20 @@
         brCount = 0;
       };
 
+      const walkInlineOnly = (n) => {
+        if (n.nodeType === Node.TEXT_NODE && !seenNodes.has(n)) {
+          if ((n.nodeValue || '').trim().length > 0) brCount = 0;
+          inlineBuffer.push({ node: n, start: 0, end: n.nodeValue.length });
+        } else if (n.nodeType === Node.ELEMENT_NODE && !shouldSkipElement(n, strictMode)) {
+          if (n.tagName === 'BR') {
+            brCount += 1;
+            if (brCount >= 2) flushBuffer();
+          } else {
+            for (const c of n.childNodes) walkInlineOnly(c);
+          }
+        }
+      };
+
       for (const child of el.childNodes) {
         if (child.nodeType === Node.TEXT_NODE) {
           if (!seenNodes.has(child) && (child.nodeValue || '').length > 0) {
@@ -231,27 +296,13 @@
           if (child.tagName === 'BR') {
             brCount += 1;
             if (brCount >= 2) flushBuffer();
-          } else if (
-            BLOCK_TAGS.has(child.tagName) ||
-            child.tagName === 'DIV' ||
-            child.tagName === 'SECTION' ||
-            child.tagName === 'ARTICLE' ||
-            child.tagName === 'MAIN' ||
-            child.tagName === 'UL' ||
-            child.tagName === 'OL' ||
-            child.tagName === 'TABLE'
-          ) {
+          } else if (shouldSkipElement(child, strictMode)) {
+            continue;
+          } else if (isBlockElement(child) || hasBlockDescendant(child, strictMode)) {
             flushBuffer();
             visit(child);
-          } else if (!shouldSkipElement(child, strictMode)) {
-            const walk = (n) => {
-              if (n.nodeType === Node.TEXT_NODE && !seenNodes.has(n)) {
-                inlineBuffer.push({ node: n, start: 0, end: n.nodeValue.length });
-              } else if (n.nodeType === Node.ELEMENT_NODE && !shouldSkipElement(n, strictMode)) {
-                for (const c of n.childNodes) walk(c);
-              }
-            };
-            walk(child);
+          } else {
+            walkInlineOnly(child);
           }
         }
       }

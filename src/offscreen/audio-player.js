@@ -192,18 +192,14 @@ export class AudioPlayer {
     this.lastKnownTimeSec = Math.max(0, startSec);
 
     const el = this.activeEl;
-    el.src = this.fullUrl;
     el.playbackRate = this.speed;
     el.preservesPitch = true;
 
-    await this._waitForReady(el);
+    const safeSeek = await this._loadAndSeek(el, this.fullUrl, startSec);
     if (durationSec <= 0 && Number.isFinite(el.duration)) {
       this.totalDurationSec = el.duration;
     }
-    const safeSeek = Math.max(0, Math.min(startSec, Math.max(0, (this.totalDurationSec || el.duration || 0) - 0.05)));
-    if (safeSeek > 0) {
-      el.currentTime = safeSeek;
-    }
+    this.lastKnownTimeSec = safeSeek;
 
     if (autoStart) {
       await el.play();
@@ -215,14 +211,42 @@ export class AudioPlayer {
   }
 
   /**
-   * Initializes a new streaming playback session.
+   * Seeks directly inside already-downloaded PCM during live SSE streaming without aborting
+   * the stream or spending an extra API request.
    */
-  beginStreaming() {
-    this.stop({ silent: true });
-    this.mode = 'streaming';
-    this.streamEnded = false;
-    this.waitingForNextSegment = true;
-    this._setPlaybackState('loading');
+  async seekStreamingToSlice(wavBlob, sliceStartSec, sliceDurSec, { autoStart = true } = {}) {
+    // Tear down old streaming segments only (keep mode='streaming' and streamEnded untouched!)
+    if (this.currentSegment?.url) URL.revokeObjectURL(this.currentSegment.url);
+    if (this.nextSegment?.url) URL.revokeObjectURL(this.nextSegment.url);
+    for (const seg of this.segmentQueue) {
+      if (seg.url) URL.revokeObjectURL(seg.url);
+    }
+    this.currentSegment = null;
+    this.nextSegment = null;
+    this.segmentQueue = [];
+    this.waitingForNextSegment = false;
+
+    this.elA.pause();
+    this.elB.pause();
+    this.nextEl.removeAttribute('src');
+
+    const url = URL.createObjectURL(wavBlob);
+    this.currentSegment = { url, startSec: sliceStartSec, durationSec: sliceDurSec };
+    this.lastKnownTimeSec = sliceStartSec;
+    this.totalDurationSec = Math.max(this.totalDurationSec, sliceStartSec + sliceDurSec);
+
+    const el = this.activeEl;
+    el.playbackRate = this.speed;
+    el.preservesPitch = true;
+    await this._loadAndSeek(el, url, 0);
+
+    if (autoStart) {
+      await el.play();
+      this._setPlaybackState('playing');
+    } else {
+      this._setPlaybackState('paused');
+    }
+    this.onTimeUpdate(sliceStartSec);
   }
 
   /**
@@ -230,6 +254,10 @@ export class AudioPlayer {
    */
   enqueueSegment(wavBlob, durationSec, startSec) {
     if (this.mode !== 'streaming') return;
+    // Drop stale segments that end before our current slice position after a mid-stream seek
+    if (this.currentSegment && startSec + durationSec <= this.currentSegment.startSec + 0.05) {
+      return;
+    }
     const url = URL.createObjectURL(wavBlob);
     this.segmentQueue.push({ url, durationSec, startSec });
     this.totalDurationSec = Math.max(this.totalDurationSec, startSec + durationSec);
@@ -379,13 +407,9 @@ export class AudioPlayer {
     this.totalDurationSec = durationSec;
 
     const el = this.activeEl;
-    el.src = url;
     el.playbackRate = this.speed;
     el.preservesPitch = true;
-    await this._waitForReady(el);
-
-    const safeSeek = Math.max(0, Math.min(resumeAtSec, Math.max(0, durationSec - 0.05)));
-    el.currentTime = safeSeek;
+    const safeSeek = await this._loadAndSeek(el, url, resumeAtSec);
     this.lastKnownTimeSec = safeSeek;
 
     if (autoPlay && safeSeek < Math.max(0, durationSec - 0.08)) {
@@ -434,8 +458,11 @@ export class AudioPlayer {
     }
 
     if (this.mode === 'full') {
-      const safeSeek = Math.max(0, Math.min(targetSec, Math.max(0, this.totalDurationSec - 0.05)));
-      this.activeEl.currentTime = safeSeek;
+      const dur = Number.isFinite(this.activeEl.duration) && this.activeEl.duration > 0
+        ? this.activeEl.duration
+        : this.totalDurationSec;
+      const safeSeek = Math.max(0, Math.min(targetSec, Math.max(0, dur - 0.05)));
+      await this._seekElement(this.activeEl, safeSeek);
       this.lastKnownTimeSec = safeSeek;
       if (shouldPlay) {
         this.activeEl.playbackRate = this.speed;
@@ -454,18 +481,63 @@ export class AudioPlayer {
     return false;
   }
 
-  _waitForReady(el) {
-    if (el.readyState >= 2) return Promise.resolve();
+  _seekElement(el, targetSec) {
+    if (Math.abs((el.currentTime || 0) - targetSec) < 0.02) {
+      return Promise.resolve();
+    }
     return new Promise((resolve) => {
-      const done = () => {
-        el.removeEventListener('loadeddata', done);
-        el.removeEventListener('canplay', done);
-        el.removeEventListener('error', done);
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        el.removeEventListener('seeked', finish);
+        el.removeEventListener('error', finish);
         resolve();
       };
-      el.addEventListener('loadeddata', done, { once: true });
-      el.addEventListener('canplay', done, { once: true });
-      el.addEventListener('error', done, { once: true });
+      const timer = setTimeout(finish, 400);
+      el.addEventListener('seeked', finish, { once: true });
+      el.addEventListener('error', finish, { once: true });
+      try {
+        el.currentTime = targetSec;
+      } catch {
+        finish();
+      }
     });
+  }
+
+  /**
+   * Always attaches listeners BEFORE assigning `el.src` so stale `readyState` from a prior
+   * clip never causes Chrome to drop `currentTime = targetSec` and restart from 0:00.
+   */
+  async _loadAndSeek(el, url, targetSec = 0) {
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        el.removeEventListener('loadedmetadata', finish);
+        el.removeEventListener('canplay', finish);
+        el.removeEventListener('error', finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 3000);
+      el.addEventListener('loadedmetadata', finish, { once: true });
+      el.addEventListener('canplay', finish, { once: true });
+      el.addEventListener('error', finish, { once: true });
+      el.src = url;
+      el.load();
+    });
+
+    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : this.totalDurationSec;
+    if (dur > 0 && this.totalDurationSec <= 0) {
+      this.totalDurationSec = dur;
+    }
+    const safeSeek = Math.max(0, Math.min(targetSec, Math.max(0, dur - 0.05)));
+    if (safeSeek > 0.01) {
+      await this._seekElement(el, safeSeek);
+    }
+    return safeSeek;
   }
 }
