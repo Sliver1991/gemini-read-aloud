@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini Read Aloud",
+  "version": "1.0.0",
+  "description": "Microsoft Edge-style Read Aloud for Chrome powered by Gemini 3.8 TTS. Maximizes free daily quota with whole-chapter streaming, caching, and click-to-jump.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "offscreen",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "src/background/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "Gemini Read Aloud",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "commands": {
+    "toggle-read-aloud": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+U",
+        "mac": "Command+Shift+U"
+      },
+      "description": "Toggle Gemini Read Aloud on the current page"
+    }
+  }
+}
