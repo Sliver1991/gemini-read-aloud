@@ -211,6 +211,17 @@ export class AudioPlayer {
   }
 
   /**
+   * Initializes a new streaming playback session.
+   */
+  beginStreaming() {
+    this.stop({ silent: true });
+    this.mode = 'streaming';
+    this.streamEnded = false;
+    this.waitingForNextSegment = true;
+    this._setPlaybackState('loading');
+  }
+
+  /**
    * Seeks directly inside already-downloaded PCM during live SSE streaming without aborting
    * the stream or spending an extra API request.
    */
