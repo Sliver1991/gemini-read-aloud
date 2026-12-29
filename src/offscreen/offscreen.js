@@ -167,47 +167,6 @@ async function handlePlayBatch(msg) {
   };
   let streamTierInfo = null;
 
-  const streamState = {
-    batchKey,
-    sessionId: activeSessionId,
-    batch,
-    receivedChunks: [],
-    receivedBytes: 0,
-    pendingSeekSec: null,
-    pendingSeekAutoStart: true,
-    emitSlicedBuffer,
-    get format() { return activeFormat; },
-    get emittedSec() { return emittedSec; },
-    set emittedSec(v) { emittedSec = v; },
-    clearPending() {
-      pendingChunks = [];
-      pendingBytes = 0;
-    },
-  };
-  activeStreamState = streamState;
-
-  const flushSegment = (cutByteCount) => {
-    const merged = concatUint8Arrays(pendingChunks);
-    const segPcm = merged.subarray(0, cutByteCount);
-    const leftover = merged.subarray(cutByteCount);
-    const segDur = pcmByteLengthToSeconds(
-      segPcm.byteLength,
-      activeFormat.sampleRate,
-      activeFormat.numChannels,
-      activeFormat.bitsPerSample
-    );
-    const wavBytes = pcmChunksToWavBytes(
-      [segPcm],
-      activeFormat.sampleRate,
-      activeFormat.numChannels,
-      activeFormat.bitsPerSample
-    );
-    player.enqueueSegment(new Blob([wavBytes], { type: 'audio/wav' }), segDur, emittedSec);
-    emittedSec += segDur;
-    pendingChunks = leftover.byteLength > 0 ? [leftover] : [];
-    pendingBytes = leftover.byteLength;
-  };
-
   const emitSlicedBuffer = async (slicePcm, actualStartSec, fmt, wantAutoStart) => {
     const frameBytes = fmt.numChannels * (fmt.bitsPerSample / 8);
     const bytesPerSec = fmt.sampleRate * frameBytes;
@@ -253,6 +212,47 @@ async function handlePlayBatch(msg) {
       cursorSec += segDur;
       offset += nextCut;
     }
+  };
+
+  const streamState = {
+    batchKey,
+    sessionId: activeSessionId,
+    batch,
+    receivedChunks: [],
+    receivedBytes: 0,
+    pendingSeekSec: null,
+    pendingSeekAutoStart: true,
+    emitSlicedBuffer,
+    get format() { return activeFormat; },
+    get emittedSec() { return emittedSec; },
+    set emittedSec(v) { emittedSec = v; },
+    clearPending() {
+      pendingChunks = [];
+      pendingBytes = 0;
+    },
+  };
+  activeStreamState = streamState;
+
+  const flushSegment = (cutByteCount) => {
+    const merged = concatUint8Arrays(pendingChunks);
+    const segPcm = merged.subarray(0, cutByteCount);
+    const leftover = merged.subarray(cutByteCount);
+    const segDur = pcmByteLengthToSeconds(
+      segPcm.byteLength,
+      activeFormat.sampleRate,
+      activeFormat.numChannels,
+      activeFormat.bitsPerSample
+    );
+    const wavBytes = pcmChunksToWavBytes(
+      [segPcm],
+      activeFormat.sampleRate,
+      activeFormat.numChannels,
+      activeFormat.bitsPerSample
+    );
+    player.enqueueSegment(new Blob([wavBytes], { type: 'audio/wav' }), segDur, emittedSec);
+    emittedSec += segDur;
+    pendingChunks = leftover.byteLength > 0 ? [leftover] : [];
+    pendingBytes = leftover.byteLength;
   };
 
   const applyPendingForwardSeekIfReady = () => {
