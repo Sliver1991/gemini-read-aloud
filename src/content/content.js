@@ -182,7 +182,12 @@
         text = `Paid Lite • $${est.toFixed(3)}`;
         kind = 'paid';
       }
-      ns.toolbar.setPill(text, kind, text);
+      const isSyncing = state.activeBatch?.source === 'streaming';
+      const displayText = isSyncing ? `${label} • syncing…` : text;
+      const tip = isSyncing
+        ? `${text} — streaming audio (timestamps lock in when stream completes)`
+        : text;
+      ns.toolbar.setPill(displayText, kind, tip);
       return;
     }
 

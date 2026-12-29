@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alignBatch, lookupTime, lookupCharTime } from '../src/shared/audio-aligner.js';
+import { alignBatch, buildEstimatedAlignment, lookupTime, lookupCharTime } from '../src/shared/audio-aligner.js';
 import { createForwardBatch } from '../src/shared/chunker.js';
 
 test('alignBatch snaps drifted paragraphs accurately and holds during pauses', () => {
@@ -65,4 +65,20 @@ test('alignBatch falls back cleanly when no silences exist', () => {
   assert.equal(alignment.items.length, 2);
   assert.ok(alignment.items[0].endSec > 0 && alignment.items[0].endSec < 10.0);
   assert.equal(alignment.items[1].endSec, 10.0);
+});
+
+test('buildEstimatedAlignment scales linearly with secPerWeight and alignBatch reports measured rate', () => {
+  const paras = [
+    { paraIndex: 0, text: 'The morning was cold and quiet across the northern valley.' },
+    { paraIndex: 1, text: 'She opened the wooden door slowly and stepped outside.' },
+  ];
+  const batch = createForwardBatch(paras, 0);
+
+  const baseEst = buildEstimatedAlignment(batch.items, 0, { secPerWeight: 1.0, leadingSilenceSec: 0.28 });
+  const slowEst = buildEstimatedAlignment(batch.items, 0, { secPerWeight: 1.25, leadingSilenceSec: 0.28 });
+  assert.ok(Math.abs((slowEst.totalDurationSec - 0.28) / (baseEst.totalDurationSec - 0.28) - 1.25) < 0.01);
+
+  const silences = [{ startSec: 0.0, endSec: 0.3, midSec: 0.15, durationSec: 0.3 }];
+  const measured = alignBatch(batch.items, silences, 10.3);
+  assert.ok(Number.isFinite(measured.measuredSecPerWeight) && measured.measuredSecPerWeight > 0);
 });

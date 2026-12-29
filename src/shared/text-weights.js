@@ -126,22 +126,19 @@ export function splitSentences(text) {
  * and optional paragraph/heading break weight.
  */
 export function computeTextWeight(text, { isHeading = false, trailingBreak = false } = {}) {
-  if (!text) return trailingBreak ? 0.85 : 0;
+  if (!text) return trailingBreak ? 0.38 : 0;
 
-  // Speakable letters & word units
+  // Speakable letters & word units (tuned to Gemini 3.8 TTS ~155–160 WPM including pauses)
   const words = text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) || [];
   let charWeight = 0;
 
   for (const w of words) {
     if (/^\d+$/.test(w)) {
-      // Numbers take significantly longer to read aloud than digit count suggests
-      charWeight += Math.max(0.45, w.length * 0.24);
+      charWeight += Math.max(0.38, w.length * 0.20);
     } else if (/^[A-Z]{2,5}$/.test(w)) {
-      // Acronyms pronounced letter-by-letter
-      charWeight += w.length * 0.22;
+      charWeight += w.length * 0.19;
     } else {
-      // Average English char ~0.068s, with small floor for short words
-      charWeight += Math.max(0.16, w.length * 0.068);
+      charWeight += Math.max(0.13, w.length * 0.060);
     }
   }
 
@@ -150,16 +147,16 @@ export function computeTextWeight(text, { isHeading = false, trailingBreak = fal
   const terminalCount = (text.match(/[.!?]+/g) || []).length;
   const dashEllipsisCount = (text.match(/[—–…]/g) || []).length;
 
-  let pauseWeight = commaCount * 0.22 + terminalCount * 0.42 + dashEllipsisCount * 0.30;
+  let pauseWeight = commaCount * 0.15 + terminalCount * 0.26 + dashEllipsisCount * 0.20;
 
   // Headings tend to be delivered slightly slower with a cleaner pause
   if (isHeading) {
-    charWeight *= 1.1;
-    pauseWeight += 0.35;
+    charWeight *= 1.06;
+    pauseWeight += 0.20;
   }
 
   if (trailingBreak) {
-    pauseWeight += isHeading ? 0.75 : 0.65;
+    pauseWeight += isHeading ? 0.48 : 0.38;
   }
 
   return Math.max(0.15, charWeight + pauseWeight);
@@ -183,7 +180,7 @@ export function buildBatchWeightModel(batchItems) {
       computeTextWeight(s.text, { isHeading: item.isHeading, trailingBreak: false })
     );
     const bodyWeight = sentenceWeights.reduce((sum, w) => sum + w, 0);
-    const breakWeight = isLast ? 0 : (item.isHeading ? 0.75 : 0.65);
+    const breakWeight = isLast ? 0 : (item.isHeading ? 0.48 : 0.38);
     const itemTotal = Math.max(0.25, bodyWeight + breakWeight);
 
     itemWeights.push({

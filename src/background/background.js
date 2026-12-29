@@ -44,6 +44,20 @@ async function getQuotaState() {
   return normalized;
 }
 
+async function getVoiceRates() {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.VOICE_RATES);
+  return res[STORAGE_KEYS.VOICE_RATES] || {};
+}
+
+async function recordVoiceRate(voiceName, measuredSecPerWeight) {
+  if (!voiceName || !Number.isFinite(measuredSecPerWeight)) return;
+  const clamped = Math.max(0.55, Math.min(1.75, measuredSecPerWeight));
+  const rates = await getVoiceRates();
+  const prev = rates[voiceName];
+  rates[voiceName] = Number.isFinite(prev) ? prev * 0.35 + clamped * 0.65 : clamped;
+  await chrome.storage.local.set({ [STORAGE_KEYS.VOICE_RATES]: rates });
+}
+
 function updateQuotaState(updater) {
   const task = storageQueue.then(async () => {
     const current = await getQuotaState();
@@ -174,9 +188,14 @@ async function handlePlayFrom(msg, sender) {
   const tabId = sender.tab?.id;
   if (!tabId) return { ok: false, error: 'Missing sender tab ID' };
 
-  const [settings, quotaState] = await Promise.all([getSettings(), getQuotaState()]);
+  const [settings, quotaState, voiceRates] = await Promise.all([
+    getSettings(),
+    getQuotaState(),
+    getVoiceRates(),
+  ]);
   const voiceName = msg.voiceName || settings.voiceName;
   const speed = Number.isFinite(msg.speed) ? msg.speed : settings.speed;
+  const voiceSecPerWeight = voiceRates[voiceName] ?? 1.0;
 
   // Build batch in background (single source of truth via src/shared/chunker.js)
   const batch = createForwardBatch(msg.paragraphs || [], msg.startParaIndex || 0);
@@ -216,6 +235,7 @@ async function handlePlayFrom(msg, sender) {
     batchKey,
     batch,
     voiceName,
+    voiceSecPerWeight,
     speed,
     candidates,
     seekParaIndex: msg.seekParaIndex ?? msg.startParaIndex ?? 0,
@@ -285,6 +305,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
     } else if (msg.type === MSG.OFFSCREEN_ALIGNMENT_READY && activeTabId !== null && msg.sessionId === activeSessionId) {
       if (msg.source === 'cached') activeTierLabel = 'Cached';
+      if (msg.source === 'streamed' && msg.voiceName && Number.isFinite(msg.alignment?.measuredSecPerWeight)) {
+        recordVoiceRate(msg.voiceName, msg.alignment.measuredSecPerWeight).catch(() => {});
+      }
       sendToTab(activeTabId, {
         type: MSG.ALIGNMENT_READY,
         batchKey: msg.batchKey,

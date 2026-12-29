@@ -7,12 +7,12 @@ import { buildBatchWeightModel } from './text-weights.js';
 export function buildEstimatedAlignment(
   batchItems,
   totalDurationSec = 0,
-  { leadingSilenceSec = 0.35 } = {}
+  { leadingSilenceSec = 0.28, secPerWeight = 1.0 } = {}
 ) {
   const model = buildBatchWeightModel(batchItems);
-  const autoDuration = model.totalWeight * 1.08 + leadingSilenceSec;
+  const autoDuration = model.totalWeight * secPerWeight + leadingSilenceSec;
   const safeDuration = Math.max(0.25, totalDurationSec > 0 ? totalDurationSec : autoDuration);
-  const speechStart = Math.min(leadingSilenceSec, safeDuration * 0.12);
+  const speechStart = Math.min(leadingSilenceSec, safeDuration * 0.1);
   const usableDuration = Math.max(0.15, safeDuration - speechStart);
   const scale = usableDuration / model.totalWeight;
 
@@ -383,6 +383,7 @@ export function alignBatch(batchItems, silences, totalDurationSec) {
 
   return {
     totalDurationSec: safeDuration,
+    measuredSecPerWeight: usableDuration / model.totalWeight,
     isEstimated: false,
     items,
   };

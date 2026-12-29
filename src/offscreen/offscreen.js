@@ -80,6 +80,7 @@ async function handlePlayBatch(msg) {
     batchKey,
     batch,
     voiceName,
+    voiceSecPerWeight = 1.0,
     candidates,
     speed,
     seekParaIndex,
@@ -136,8 +137,8 @@ async function handlePlayBatch(msg) {
   }
 
   // 2. Cache miss: stream from Gemini TTS with 3-tier fallback
-  // Use pause-aware weight model instead of flat 150 WPM so highlights don't race ahead
-  let estAlignment = buildEstimatedAlignment(batch.items, 0);
+  // Use calibrated per-voice pause-aware weight model instead of flat 150 WPM
+  let estAlignment = buildEstimatedAlignment(batch.items, 0, { secPerWeight: voiceSecPerWeight });
   let estDurationSec = estAlignment.totalDurationSec;
   currentAlignment = estAlignment;
 
@@ -145,6 +146,7 @@ async function handlePlayBatch(msg) {
     type: MSG.OFFSCREEN_ALIGNMENT_READY,
     batchKey,
     sessionId: activeSessionId,
+    voiceName,
     alignment: estAlignment,
     durationSec: estDurationSec,
     source: 'streaming',
@@ -173,6 +175,7 @@ async function handlePlayBatch(msg) {
     receivedBytes: 0,
     pendingSeekSec: null,
     pendingSeekAutoStart: true,
+    emitSlicedBuffer,
     get format() { return activeFormat; },
     get emittedSec() { return emittedSec; },
     set emittedSec(v) { emittedSec = v; },
@@ -205,6 +208,53 @@ async function handlePlayBatch(msg) {
     pendingBytes = leftover.byteLength;
   };
 
+  const emitSlicedBuffer = async (slicePcm, actualStartSec, fmt, wantAutoStart) => {
+    const frameBytes = fmt.numChannels * (fmt.bitsPerSample / 8);
+    const bytesPerSec = fmt.sampleRate * frameBytes;
+    const minSeg = BATCH_LIMITS.MIN_SEGMENT_SEC;
+    const maxSeg = Math.min(6.5, BATCH_LIMITS.MAX_SEGMENT_SEC);
+
+    // Slice into short <=6.5s silence-cut segments so full-WAV upgrade happens quickly at the next boundary
+    let firstCut = slicePcm.byteLength;
+    if (slicePcm.byteLength > maxSeg * bytesPerSec) {
+      const cut = findSilenceCutByteOffset(slicePcm, fmt.sampleRate, minSeg, maxSeg, {
+        numChannels: fmt.numChannels,
+        bitsPerSample: fmt.bitsPerSample,
+      });
+      if (cut !== null && cut > frameBytes) firstCut = cut;
+    }
+
+    const firstPcm = slicePcm.subarray(0, firstCut);
+    const firstDur = firstPcm.byteLength / bytesPerSec;
+    const firstWav = pcmChunksToWavBytes([firstPcm], fmt.sampleRate, fmt.numChannels, fmt.bitsPerSample);
+    await player.seekStreamingToSlice(
+      new Blob([firstWav], { type: 'audio/wav' }),
+      actualStartSec,
+      firstDur,
+      { autoStart: wantAutoStart }
+    );
+
+    let offset = firstCut;
+    let cursorSec = actualStartSec + firstDur;
+    while (offset < slicePcm.byteLength) {
+      const rem = slicePcm.subarray(offset);
+      let nextCut = rem.byteLength;
+      if (rem.byteLength > maxSeg * bytesPerSec) {
+        const cut = findSilenceCutByteOffset(rem, fmt.sampleRate, minSeg, maxSeg, {
+          numChannels: fmt.numChannels,
+          bitsPerSample: fmt.bitsPerSample,
+        });
+        if (cut !== null && cut > frameBytes) nextCut = cut;
+      }
+      const segPcm = rem.subarray(0, nextCut);
+      const segDur = segPcm.byteLength / bytesPerSec;
+      const segWav = pcmChunksToWavBytes([segPcm], fmt.sampleRate, fmt.numChannels, fmt.bitsPerSample);
+      player.enqueueSegment(new Blob([segWav], { type: 'audio/wav' }), segDur, cursorSec);
+      cursorSec += segDur;
+      offset += nextCut;
+    }
+  };
+
   const applyPendingForwardSeekIfReady = () => {
     if (streamState.pendingSeekSec === null) return false;
     const frameBytes = activeFormat.numChannels * (activeFormat.bitsPerSample / 8);
@@ -222,22 +272,10 @@ async function handlePlayBatch(msg) {
     if (slicePcm.byteLength <= frameBytes) return false;
 
     const actualStartSec = startByte / bytesPerSec;
-    const sliceDurSec = slicePcm.byteLength / bytesPerSec;
-    const wavBytes = pcmChunksToWavBytes(
-      [slicePcm],
-      activeFormat.sampleRate,
-      activeFormat.numChannels,
-      activeFormat.bitsPerSample
-    );
     emittedSec = bufferedSec;
     pendingChunks = [];
     pendingBytes = 0;
-    player.seekStreamingToSlice(
-      new Blob([wavBytes], { type: 'audio/wav' }),
-      actualStartSec,
-      sliceDurSec,
-      { autoStart: wantAutoStart }
-    ).catch(() => {});
+    emitSlicedBuffer(slicePcm, actualStartSec, activeFormat, wantAutoStart).catch(() => {});
     return true;
   };
 
@@ -294,15 +332,16 @@ async function handlePlayBatch(msg) {
           activeFormat.sampleRate * activeFormat.numChannels * (activeFormat.bitsPerSample / 8);
         const receivedSec = streamState.receivedBytes / bytesPerSec;
 
-        // Extend estimated duration smoothly if narration runs slower than prior so highlight won't peg early
-        if (receivedSec > estDurationSec * 0.9) {
-          estDurationSec = Math.max(receivedSec * 1.25, estDurationSec + 10);
+        // Only gently extend estimated duration if received audio actually exceeds it (no premature +25% jump)
+        if (receivedSec > estDurationSec + 1.5) {
+          estDurationSec = receivedSec + 3.0;
           estAlignment = buildEstimatedAlignment(batch.items, estDurationSec);
           currentAlignment = estAlignment;
           notifyBackground({
             type: MSG.OFFSCREEN_ALIGNMENT_READY,
             batchKey,
             sessionId: activeSessionId,
+            voiceName,
             alignment: estAlignment,
             durationSec: estDurationSec,
             source: 'streaming',
@@ -411,6 +450,7 @@ async function handlePlayBatch(msg) {
       type: MSG.OFFSCREEN_ALIGNMENT_READY,
       batchKey,
       sessionId: activeSessionId,
+      voiceName,
       alignment,
       durationSec: totalDurationSec,
       source: 'streamed',
@@ -575,20 +615,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             const slicePcm = fullSoFar.subarray(startByte);
             if (slicePcm.byteLength > frameBytes) {
               const actualStartSec = startByte / bytesPerSec;
-              const sliceDurSec = slicePcm.byteLength / bytesPerSec;
-              const wavBytes = pcmChunksToWavBytes(
-                [slicePcm],
-                fmt.sampleRate,
-                fmt.numChannels,
-                fmt.bitsPerSample
-              );
               st.emittedSec = bufferedSec;
               st.clearPending();
-              await player.seekStreamingToSlice(
-                new Blob([wavBytes], { type: 'audio/wav' }),
+              await st.emitSlicedBuffer(
+                slicePcm,
                 actualStartSec,
-                sliceDurSec,
-                { autoStart: autoStart === null ? player.state === 'playing' : autoStart }
+                fmt,
+                autoStart === null ? player.state === 'playing' : autoStart
               );
               return { ok: true };
             }

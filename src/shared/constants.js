@@ -112,6 +112,7 @@ export const DEFAULT_SETTINGS = {
 export const STORAGE_KEYS = {
   SETTINGS: 'geminiRaSettings',
   QUOTA: 'geminiRaQuota',
+  VOICE_RATES: 'geminiRaVoiceRates',
 };
 
 export const MSG = {
