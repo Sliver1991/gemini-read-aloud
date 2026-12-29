@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini Read Aloud</title>
+  <link rel="stylesheet" href="./popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img src="../../icons/icon48.png" alt="" width="24" height="24" />
+      <div>
+        <h1>Gemini Read Aloud</h1>
+        <p class="subtitle">Free-first 3-tier TTS reader</p>
+      </div>
+    </div>
+    <span class="badge" id="tierBadge">20 Free/day</span>
+  </header>
+
+  <button class="toggle-btn" id="toggleBtn">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+    <span>Read This Page Aloud</span>
+    <kbd>Ctrl+Shift+U</kbd>
+  </button>
+
+  <section class="card">
+    <h2>Daily Quota <span class="muted" id="resetCountdown">resets at 00:00 PT</span></h2>
+
+    <div class="meter-row">
+      <div class="meter-head">
+        <span>Free • Flash-Lite TTS</span>
+        <strong id="freeLiteText">0 / 10</strong>
+      </div>
+      <div class="meter-track"><div class="meter-fill" id="freeLiteBar"></div></div>
+    </div>
+
+    <div class="meter-row">
+      <div class="meter-head">
+        <span>Free • Flash TTS</span>
+        <strong id="freeFlashText">0 / 10</strong>
+      </div>
+      <div class="meter-track"><div class="meter-fill free-flash" id="freeFlashBar"></div></div>
+    </div>
+
+    <div class="meter-row paid-row">
+      <div class="meter-head">
+        <span>Paid • Flash-Lite Fallback</span>
+        <strong id="paidLiteText">0 reqs (~$0.000)</strong>
+      </div>
+    </div>
+
+    <div class="cache-row">
+      <span id="cacheStats">Cache: checking…</span>
+      <button class="link-btn" id="clearCacheBtn" type="button">Clear cache</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>API Keys</h2>
+      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" class="link-btn">Get key ↗</a>
+    </div>
+
+    <label class="field">
+      <span>Free Tier API Key (primary)</span>
+      <div class="key-input">
+        <input type="password" id="freeApiKey" placeholder="AIza..." autocomplete="off" spellcheck="false" />
+        <button type="button" class="eye-btn" data-toggle="freeApiKey" title="Show/hide key">Show</button>
+      </div>
+    </label>
+
+    <label class="field">
+      <span>Paid Tier API Key (optional fallback)</span>
+      <div class="key-input">
+        <input type="password" id="paidApiKey" placeholder="AIza... (optional)" autocomplete="off" spellcheck="false" />
+        <button type="button" class="eye-btn" data-toggle="paidApiKey" title="Show/hide key">Show</button>
+      </div>
+    </label>
+
+    <label class="check-row">
+      <input type="checkbox" id="allowPaidFallback" />
+      <span>Allow Paid Tier fallback after both free models exhaust daily quota</span>
+    </label>
+
+    <label class="field" style="margin-top: 8px;">
+      <span>Next-batch auto-prefetch (at 80%)</span>
+      <select id="prefetchPolicy">
+        <option value="free-only">Free Tier only (recommended)</option>
+        <option value="always">Always (including Paid Tier)</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+  </section>
+
+  <section class="card">
+    <h2>Voice &amp; Playback</h2>
+
+    <div class="grid-2">
+      <label class="field">
+        <span>Voice (30)</span>
+        <select id="voiceName"></select>
+      </label>
+
+      <label class="field">
+        <span>Default speed</span>
+        <select id="speed"></select>
+      </label>
+    </div>
+
+    <label class="check-row">
+      <input type="checkbox" id="autoScroll" />
+      <span>Auto-scroll page with reading</span>
+    </label>
+  </section>
+
+  <footer class="footer">
+    <span class="save-status" id="saveStatus"></span>
+    <span class="tips">Click while playing • Alt+Click while paused</span>
+  </footer>
+
+  <script type="module" src="./popup.js"></script>
+</body>
+</html>
