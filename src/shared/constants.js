@@ -106,6 +106,7 @@ export const DEFAULT_SETTINGS = {
   voiceName: 'Kore',
   speed: 1.0,
   autoScroll: true,
+  continueInfiniteScroll: false,
 };
 
 export const STORAGE_KEYS = {
@@ -129,6 +130,7 @@ export const MSG = {
   SET_SPEED: 'GEMINI_RA_SET_SPEED',
   SET_VOICE: 'GEMINI_RA_SET_VOICE',
   SET_AUTO_SCROLL: 'GEMINI_RA_SET_AUTO_SCROLL',
+  SET_INFINITE_SCROLL: 'GEMINI_RA_SET_INFINITE_SCROLL',
   GET_CACHE_STATS: 'GEMINI_RA_GET_CACHE_STATS',
   CLEAR_CACHE: 'GEMINI_RA_CLEAR_CACHE',
   BAR_CLOSED: 'GEMINI_RA_BAR_CLOSED',

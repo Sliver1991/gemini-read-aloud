@@ -57,6 +57,7 @@
   let currentSpeed = 1.0;
   let currentVoice = 'Kore';
   let currentAutoScroll = true;
+  let currentInfiniteScroll = false;
 
   function formatSpeed(s) {
     const num = Number(s) || 1.0;
@@ -418,6 +419,10 @@
               <input type="checkbox" data-el="autoScrollToggle" checked />
               <span>Auto-scroll with reading</span>
             </label>
+            <label class="option-row">
+              <input type="checkbox" data-el="infiniteScrollToggle" />
+              <span>Auto-continue on infinite scroll</span>
+            </label>
           </div>
         </div>
         <span class="divider"></span>
@@ -483,6 +488,10 @@
     els.autoScrollToggle.addEventListener('change', () => {
       currentAutoScroll = els.autoScrollToggle.checked;
       callbacks.onAutoScrollChange?.(currentAutoScroll);
+    });
+    els.infiniteScrollToggle.addEventListener('change', () => {
+      currentInfiniteScroll = els.infiniteScrollToggle.checked;
+      callbacks.onInfiniteScrollChange?.(currentInfiniteScroll);
     });
     els.statusPill.addEventListener('click', () => {
       if (els.statusPill.classList.contains('error')) {
@@ -566,6 +575,11 @@
     if (els.autoScrollToggle) els.autoScrollToggle.checked = currentAutoScroll;
   }
 
+  function setContinueInfiniteScroll(enabled) {
+    currentInfiniteScroll = Boolean(enabled);
+    if (els.infiniteScrollToggle) els.infiniteScrollToggle.checked = currentInfiniteScroll;
+  }
+
   ns.toolbar = {
     HOST_ID,
     mount,
@@ -576,6 +590,7 @@
     setSpeed,
     setVoice,
     setAutoScroll,
+    setContinueInfiniteScroll,
     closeMenus,
   };
 })();

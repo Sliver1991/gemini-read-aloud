@@ -15,6 +15,7 @@
     SET_SPEED: 'GEMINI_RA_SET_SPEED',
     SET_VOICE: 'GEMINI_RA_SET_VOICE',
     SET_AUTO_SCROLL: 'GEMINI_RA_SET_AUTO_SCROLL',
+    SET_INFINITE_SCROLL: 'GEMINI_RA_SET_INFINITE_SCROLL',
     BAR_CLOSED: 'GEMINI_RA_BAR_CLOSED',
     BATCH_STARTED: 'GEMINI_RA_BATCH_STARTED',
     ALIGNMENT_READY: 'GEMINI_RA_ALIGNMENT_READY',
@@ -42,6 +43,7 @@
     speed: 1.0,
     voiceName: 'Kore',
     autoScroll: true,
+    continueInfiniteScroll: false,
     quotaState: null,
     activeTierLabel: null,
     hasFreeKey: false,
@@ -366,7 +368,15 @@
 
   async function nextParagraph() {
     ensureExtracted();
-    const maxIdx = Math.max(0, (state.extraction?.paragraphs?.length || 1) - 1);
+    let maxIdx = Math.max(0, (state.extraction?.paragraphs?.length || 1) - 1);
+    if (state.currentParaIndex >= maxIdx && ns.extractor.refreshExtraction) {
+      const refreshed = ns.extractor.refreshExtraction(state.extraction, state.currentParaIndex);
+      if (refreshed.newlyAppendedStartIndex !== null) {
+        state.extraction = refreshed.extraction;
+        state.activeBatch = null;
+        maxIdx = Math.max(0, state.extraction.paragraphs.length - 1);
+      }
+    }
     const target = Math.min(maxIdx, state.currentParaIndex + 1);
     const keepPlaying = state.status === 'playing' || state.status === 'loading';
     if (keepPlaying) {
@@ -402,12 +412,18 @@
     sendMsg({ type: MSG.SET_AUTO_SCROLL, autoScroll: state.autoScroll });
   }
 
+  function handleInfiniteScrollChange(enabled) {
+    state.continueInfiniteScroll = Boolean(enabled);
+    sendMsg({ type: MSG.SET_INFINITE_SCROLL, continueInfiniteScroll: state.continueInfiniteScroll });
+  }
+
   function openBar(payload) {
     state.isOpen = true;
     if (payload?.settings) {
       state.speed = payload.settings.speed ?? 1.0;
       state.voiceName = payload.settings.voiceName ?? 'Kore';
       state.autoScroll = payload.settings.autoScroll ?? true;
+      state.continueInfiniteScroll = Boolean(payload.settings.continueInfiniteScroll);
     }
     if (payload?.quotaState) state.quotaState = payload.quotaState;
     if (payload?.hasFreeKey !== undefined) state.hasFreeKey = payload.hasFreeKey;
@@ -427,11 +443,13 @@
       onSpeedChange: handleSpeedChange,
       onVoiceChange: handleVoiceChange,
       onAutoScrollChange: handleAutoScrollChange,
+      onInfiniteScrollChange: handleInfiniteScrollChange,
       onClose: closeBar,
     });
     ns.toolbar.setSpeed(state.speed);
     ns.toolbar.setVoice(state.voiceName);
     ns.toolbar.setAutoScroll(state.autoScroll);
+    ns.toolbar.setContinueInfiniteScroll(state.continueInfiniteScroll);
     setStatus('idle');
     updatePillDisplay();
   }
@@ -462,6 +480,7 @@
         e.preventDefault();
         e.stopPropagation();
         state.extraction = hit.extraction;
+        if (hit.didReextract) state.activeBatch = null;
 
         if (state.status === 'playing' || state.status === 'loading') {
           playFrom(hit.paraIndex, hit.charOffset, true);
@@ -482,6 +501,7 @@
         if (!hit) return;
 
         state.extraction = hit.extraction;
+        if (hit.didReextract) state.activeBatch = null;
         playFrom(hit.paraIndex, hit.charOffset, true);
       }
     },
@@ -512,6 +532,13 @@
         e.preventDefault();
         restartParagraph();
       }
+    }
+  });
+
+  // Stop audio cleanly on real document unload (not SPA history.pushState URL changes)
+  window.addEventListener('pagehide', () => {
+    if (state.isOpen) {
+      sendMsg({ type: MSG.BAR_CLOSED });
     }
   });
 
@@ -599,9 +626,32 @@
             const nextOffset = state.activeBatch.nextCharOffset || 0;
             requestNewBatch(nextPara, nextOffset, true);
           } else {
-            setStatus('idle');
-            ns.highlighter.clear();
-            ns.toolbar.setPill('Finished reading', 'cached', 'Reached end of page');
+            const refreshed = ns.extractor.refreshExtraction(
+              state.extraction,
+              state.activeBatch.endParaIndex
+            );
+            if (refreshed.newlyAppendedStartIndex !== null) {
+              state.extraction = refreshed.extraction;
+              state.activeBatch = null;
+              state.currentParaIndex = refreshed.newlyAppendedStartIndex;
+              state.currentCharOffset = 0;
+
+              if (state.continueInfiniteScroll) {
+                requestNewBatch(refreshed.newlyAppendedStartIndex, 0, true);
+              } else {
+                setStatus('idle');
+                highlightCurrent(false);
+                ns.toolbar.setPill(
+                  'More loaded • press Play',
+                  'default',
+                  'New content appeared below — press Play to continue, or enable Auto-continue in the Voice menu.'
+                );
+              }
+            } else {
+              setStatus('idle');
+              ns.highlighter.clear();
+              ns.toolbar.setPill('Finished reading', 'cached', 'Reached end of page');
+            }
           }
         }
         break;

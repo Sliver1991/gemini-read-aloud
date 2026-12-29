@@ -137,6 +137,7 @@ function sanitizeSettingsForContent(settings) {
     voiceName: settings.voiceName,
     speed: settings.speed,
     autoScroll: settings.autoScroll,
+    continueInfiniteScroll: Boolean(settings.continueInfiniteScroll),
     prefetchPolicy: settings.prefetchPolicy,
     allowPaidFallback: settings.allowPaidFallback,
   };
@@ -162,7 +163,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (tabId === activeTabId && changeInfo.url) {
+  // Only stop on real full-page navigations/reloads, not SPA history.pushState URL updates
+  if (tabId === activeTabId && changeInfo.status === 'loading') {
     activeBatchMeta = null;
     sendToOffscreen({ type: MSG.OFFSCREEN_STOP }).catch(() => {});
   }
@@ -423,6 +425,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case MSG.SET_AUTO_SCROLL: {
         await saveSettings({ autoScroll: Boolean(msg.autoScroll) });
+        return { ok: true };
+      }
+
+      case MSG.SET_INFINITE_SCROLL: {
+        await saveSettings({ continueInfiniteScroll: Boolean(msg.continueInfiniteScroll) });
         return { ok: true };
       }
 

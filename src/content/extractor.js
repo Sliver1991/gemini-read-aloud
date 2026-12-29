@@ -389,21 +389,109 @@
     return null;
   }
 
+  function findParagraphMatchIndex(newParagraphs, targetPara, expectedIdx = -1) {
+    if (!targetPara) return -1;
+    // 1. Prefer live DOM TextNode reference match
+    const targetNodes = new Set((targetPara.segments || []).map((s) => s.node).filter((n) => n?.isConnected));
+    if (targetNodes.size > 0) {
+      for (let i = newParagraphs.length - 1; i >= 0; i--) {
+        for (const seg of newParagraphs[i].segments) {
+          if (targetNodes.has(seg.node)) return i;
+        }
+      }
+    }
+    // 2. Fallback to exact normalized text match closest to expectedIdx
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < newParagraphs.length; i++) {
+      if (newParagraphs[i].text === targetPara.text) {
+        const dist = expectedIdx >= 0 ? Math.abs(i - expectedIdx) : newParagraphs.length - i;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+    }
+    return bestIdx;
+  }
+
+  /**
+   * Re-scans the active container (or full body) to detect paragraphs appended
+   * dynamically by infinite-scroll loaders without losing the current reading anchor.
+   */
+  function refreshExtraction(prevExtraction, anchorParaIndex = -1) {
+    const prevParas = prevExtraction?.paragraphs || [];
+    let nextExtraction;
+
+    if (prevExtraction?.isFullBody) {
+      nextExtraction = extractPage(true);
+    } else if (prevExtraction?.root?.isConnected) {
+      const paragraphs = collectParagraphsFromRoot(prevExtraction.root, true);
+      nextExtraction =
+        paragraphs.length > 0
+          ? { root: prevExtraction.root, isFullBody: false, paragraphs }
+          : extractPage(false);
+    } else {
+      nextExtraction = extractPage(false);
+    }
+
+    const newParas = nextExtraction.paragraphs;
+    if (prevParas.length === 0) {
+      return {
+        extraction: nextExtraction,
+        newlyAppendedStartIndex: newParas.length > 0 ? 0 : null,
+      };
+    }
+
+    const prevLast = prevParas[prevParas.length - 1];
+    const matchedLastIdx = findParagraphMatchIndex(newParas, prevLast, prevParas.length - 1);
+    if (matchedLastIdx !== -1) {
+      return {
+        extraction: nextExtraction,
+        newlyAppendedStartIndex: matchedLastIdx + 1 < newParas.length ? matchedLastIdx + 1 : null,
+      };
+    }
+
+    // Virtualized feed fallback: top nodes were unmounted, anchor near end of previous batch
+    if (newParas.length > prevParas.length && anchorParaIndex >= 0) {
+      const anchorPara = prevParas.find((p) => p.paraIndex === anchorParaIndex) || prevParas[anchorParaIndex];
+      const matchedAnchorIdx = findParagraphMatchIndex(newParas, anchorPara, anchorParaIndex);
+      if (matchedAnchorIdx !== -1 && matchedAnchorIdx + 1 < newParas.length) {
+        return {
+          extraction: nextExtraction,
+          newlyAppendedStartIndex: matchedAnchorIdx + 1,
+        };
+      }
+    }
+
+    return {
+      extraction: nextExtraction,
+      newlyAppendedStartIndex: null,
+    };
+  }
+
   function resolveClickToPosition(clientX, clientY, extraction) {
     const caret = getCaretNodeAndOffset(clientX, clientY);
     if (!caret) return null;
 
     let hit = mapNodeOffsetToParagraph(extraction.paragraphs, caret.node, caret.offset);
     if (hit) {
-      return { ...hit, extraction };
+      return { ...hit, extraction, didReextract: false };
     }
 
-    // Dynamic fallback: if user clicked readable text outside auto-detected main container, expand to body!
-    if (!extraction.isFullBody) {
+    // Re-extract current scope first (catches newly appended infinite-scroll nodes)
+    const refreshed = refreshExtraction(extraction).extraction;
+    hit = mapNodeOffsetToParagraph(refreshed.paragraphs, caret.node, caret.offset);
+    if (hit) {
+      return { ...hit, extraction: refreshed, didReextract: true };
+    }
+
+    // Dynamic fallback: if user clicked readable text outside auto-detected main container, expand to body
+    if (!refreshed.isFullBody) {
       const fullExtraction = extractPage(true);
       hit = mapNodeOffsetToParagraph(fullExtraction.paragraphs, caret.node, caret.offset);
       if (hit) {
-        return { ...hit, extraction: fullExtraction };
+        return { ...hit, extraction: fullExtraction, didReextract: true };
       }
     }
     return null;
@@ -419,6 +507,7 @@
 
   ns.extractor = {
     extractPage,
+    refreshExtraction,
     resolveClickToPosition,
     serializeParagraphs,
   };

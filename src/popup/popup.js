@@ -19,6 +19,7 @@ const els = {
   voiceName: document.getElementById('voiceName'),
   speed: document.getElementById('speed'),
   autoScroll: document.getElementById('autoScroll'),
+  continueInfiniteScroll: document.getElementById('continueInfiniteScroll'),
   saveStatus: document.getElementById('saveStatus'),
 };
 
@@ -114,6 +115,7 @@ async function init() {
     els.voiceName.value = s.voiceName || 'Kore';
     els.speed.value = String(s.speed ?? 1.0);
     els.autoScroll.checked = s.autoScroll !== false;
+    els.continueInfiniteScroll.checked = Boolean(s.continueInfiniteScroll);
     renderQuota(res.quotaState);
   }
 
@@ -154,6 +156,9 @@ async function init() {
   });
   els.autoScroll.addEventListener('change', () =>
     savePatch({ autoScroll: els.autoScroll.checked })
+  );
+  els.continueInfiniteScroll.addEventListener('change', () =>
+    savePatch({ continueInfiniteScroll: els.continueInfiniteScroll.checked })
   );
 
   els.clearCacheBtn.addEventListener('click', async () => {

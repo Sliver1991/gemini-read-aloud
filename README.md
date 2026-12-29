@@ -35,6 +35,10 @@ Designed specifically to **stretch free daily requests (RPD) as far as possible*
   - Play, Pause, Stop, Previous Paragraph, and Next Paragraph respond to keyboard media keys.
 - **Conservative Prefetching**
   - At 80% progress of a multi-batch page, prefetches the next batch **on Free Tier only** by default (never auto-prefetches on Paid Tier unless opted in).
+- **Infinite-Load & SPA Support**
+  - Re-scans newly appended DOM content on click / `Alt+Click` misses and at batch end.
+  - Defaults to an RPD-safe `"More loaded • press Play"` prompt (with an optional **Auto-continue on infinite scroll** toggle in the Voice menu and popup).
+  - Keeps reading uninterrupted across SPA `history.pushState` URL changes, stopping cleanly only on real page unloads/navigations.
 
 ---
 
