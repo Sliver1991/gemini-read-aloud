@@ -26,7 +26,30 @@ function openDb() {
   return dbPromise;
 }
 
-export async function getCachedBatch(key) {
+function normalizePolicy(maxBytesOrPolicy) {
+  if (typeof maxBytesOrPolicy === 'number' && Number.isFinite(maxBytesOrPolicy)) {
+    return { maxBytes: maxBytesOrPolicy, ttlMs: null };
+  }
+  const p = maxBytesOrPolicy && typeof maxBytesOrPolicy === 'object' ? maxBytesOrPolicy : {};
+  const maxBytes =
+    typeof p.maxBytes === 'number' && Number.isFinite(p.maxBytes) && p.maxBytes > 0
+      ? p.maxBytes
+      : BATCH_LIMITS.DEFAULT_CACHE_MAX_BYTES;
+  const ttlMs =
+    typeof p.ttlMs === 'number' && Number.isFinite(p.ttlMs) && p.ttlMs > 0
+      ? p.ttlMs
+      : null;
+  return { maxBytes, ttlMs };
+}
+
+function isRecordExpired(record, ttlMs, now = Date.now()) {
+  if (!ttlMs || ttlMs <= 0) return false;
+  const createdAt = record?.createdAt ?? record?.lastAccessedAt ?? 0;
+  return now - createdAt > ttlMs;
+}
+
+export async function getCachedBatch(key, policy = {}) {
+  const { ttlMs } = normalizePolicy(policy);
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -38,7 +61,13 @@ export async function getCachedBatch(key) {
         resolve(null);
         return;
       }
-      record.lastAccessedAt = Date.now();
+      const now = Date.now();
+      if (isRecordExpired(record, ttlMs, now)) {
+        store.delete(key);
+        resolve(null);
+        return;
+      }
+      record.lastAccessedAt = now;
       store.put(record);
       resolve(record);
     };
@@ -46,7 +75,7 @@ export async function getCachedBatch(key) {
   });
 }
 
-export async function putCachedBatch(record, maxBytes = BATCH_LIMITS.DEFAULT_CACHE_MAX_BYTES) {
+export async function putCachedBatch(record, maxBytesOrPolicy = BATCH_LIMITS.DEFAULT_CACHE_MAX_BYTES) {
   const db = await openDb();
   const now = Date.now();
   const entry = {
@@ -68,16 +97,18 @@ export async function putCachedBatch(record, maxBytes = BATCH_LIMITS.DEFAULT_CAC
     req.onerror = () => reject(req.error);
   });
 
-  await evictToLimit(maxBytes);
+  return evictToLimit(maxBytesOrPolicy);
 }
 
-export async function evictToLimit(maxBytes = BATCH_LIMITS.DEFAULT_CACHE_MAX_BYTES) {
+export async function evictToLimit(maxBytesOrPolicy = BATCH_LIMITS.DEFAULT_CACHE_MAX_BYTES) {
+  const { maxBytes, ttlMs } = normalizePolicy(maxBytesOrPolicy);
+  const now = Date.now();
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     const idx = store.index('lastAccessedAt');
-    const entries = [];
+    const kept = [];
     let totalBytes = 0;
 
     const cursorReq = idx.openCursor(); // oldest first
@@ -85,24 +116,35 @@ export async function evictToLimit(maxBytes = BATCH_LIMITS.DEFAULT_CACHE_MAX_BYT
       const cursor = cursorReq.result;
       if (cursor) {
         const val = cursor.value;
-        entries.push({ key: val.key, byteSize: val.byteSize || 0 });
-        totalBytes += val.byteSize || 0;
+        if (isRecordExpired(val, ttlMs, now)) {
+          cursor.delete();
+        } else {
+          const byteSize = val.byteSize || 0;
+          kept.push({ key: val.key, byteSize });
+          totalBytes += byteSize;
+        }
         cursor.continue();
         return;
       }
+
       let i = 0;
-      while (totalBytes > maxBytes && i < entries.length) {
-        store.delete(entries[i].key);
-        totalBytes -= entries[i].byteSize;
+      while (totalBytes > maxBytes && i < kept.length) {
+        store.delete(kept[i].key);
+        totalBytes -= kept[i].byteSize;
         i++;
       }
+      const remainingCount = kept.length - i;
+      tx._finalStats = { count: remainingCount, totalBytes: Math.max(0, totalBytes) };
     };
-    tx.oncomplete = () => resolve(totalBytes);
+    tx.oncomplete = () => resolve(tx._finalStats || { count: 0, totalBytes: 0 });
     tx.onerror = () => reject(tx.error);
   });
 }
 
-export async function getCacheStats() {
+export async function getCacheStats(policy = {}) {
+  if (policy && (policy.ttlMs || policy.maxBytes)) {
+    return evictToLimit(policy);
+  }
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');

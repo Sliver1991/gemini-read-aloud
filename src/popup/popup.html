@@ -54,6 +54,26 @@
       <span id="cacheStats">Cache: checking…</span>
       <button class="link-btn" id="clearCacheBtn" type="button">Clear cache</button>
     </div>
+
+    <div class="cache-controls">
+      <label class="cache-ctrl-row">
+        <span>Max size</span>
+        <span class="cache-input-group">
+          <input type="number" id="cacheMaxMb" min="10" max="4096" step="10" value="150" />
+          <span class="unit">MB</span>
+        </span>
+      </label>
+      <label class="cache-ctrl-row">
+        <span class="cache-ttl-label">
+          <input type="checkbox" id="cacheTtlEnabled" />
+          <span>Expire after</span>
+        </span>
+        <span class="cache-input-group">
+          <input type="number" id="cacheTtlHours" min="1" max="8760" step="1" value="168" disabled />
+          <span class="unit">hrs</span>
+        </span>
+      </label>
+    </div>
   </section>
 
   <section class="card">

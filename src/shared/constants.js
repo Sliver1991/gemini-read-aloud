@@ -107,7 +107,36 @@ export const DEFAULT_SETTINGS = {
   speed: 1.0,
   autoScroll: true,
   continueInfiniteScroll: false,
+  cacheMaxMb: 150,
+  cacheTtlEnabled: false,
+  cacheTtlHours: 168,
 };
+
+/**
+ * Resolves and clamps cache retention settings into safe byte/millisecond limits.
+ */
+export function resolveCachePolicy(settings = {}) {
+  const defaultMb = Math.round(BATCH_LIMITS.DEFAULT_CACHE_MAX_BYTES / (1024 * 1024));
+  const rawMb = Number(settings?.cacheMaxMb);
+  const maxMb = Number.isFinite(rawMb)
+    ? Math.max(10, Math.min(4096, Math.round(rawMb)))
+    : defaultMb;
+
+  const rawHours = Number(settings?.cacheTtlHours);
+  const ttlHours = Number.isFinite(rawHours)
+    ? Math.max(1, Math.min(8760, Math.round(rawHours)))
+    : 168;
+
+  const ttlEnabled = Boolean(settings?.cacheTtlEnabled);
+
+  return {
+    maxMb,
+    maxBytes: maxMb * 1024 * 1024,
+    ttlEnabled,
+    ttlHours,
+    ttlMs: ttlEnabled ? ttlHours * 3600 * 1000 : null,
+  };
+}
 
 export const STORAGE_KEYS = {
   SETTINGS: 'geminiRaSettings',
@@ -157,6 +186,7 @@ export const MSG = {
   OFFSCREEN_SET_SPEED: 'OFFSCREEN_SET_SPEED',
   OFFSCREEN_SET_METADATA: 'OFFSCREEN_SET_METADATA',
   OFFSCREEN_GET_CACHE_STATS: 'OFFSCREEN_GET_CACHE_STATS',
+  OFFSCREEN_APPLY_CACHE_POLICY: 'OFFSCREEN_APPLY_CACHE_POLICY',
   OFFSCREEN_CLEAR_CACHE: 'OFFSCREEN_CLEAR_CACHE',
 
   // Offscreen -> background

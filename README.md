@@ -18,7 +18,7 @@ Designed specifically to **stretch free daily requests (RPD) as far as possible*
   - Packs up to **~1,150 words / ~7,200 characters** per request—comfortably under Gemini's 8,192 input token and 16,384 output token (~10.9 min) limits.
   - Streams audio via `:streamGenerateContent?alt=sse` (dynamically handling `audio/l16` raw PCM or `audio/wav`), slicing at natural silences into double-buffered `<audio>` elements so playback starts quickly with native pitch preservation.
 - **Persistent Model-Agnostic Cache (IndexedDB)**
-  - Cache key is `SHA-256(normalizedText + voiceName)` — **omits model name**, so switching between Free Lite, Free Flash, and Paid Lite reuses cached chapters (150 MB LRU cap).
+  - Cache key is `SHA-256(normalizedText + voiceName)` — **omits model name**, so switching between Free Lite, Free Flash, and Paid Lite reuses cached chapters. Configurable LRU size cap (150 MB default) and optional time-based expiration (in hours) in the popup.
   - Pausing, resuming, changing speed, skipping paragraphs, and clicking anywhere inside the loaded chapter cost **0 extra API requests**.
   - Survives Chrome MV3's 30-second offscreen teardown on silence seamlessly.
 - **Edge-Style Top Bar (Shadow DOM)**

@@ -1,4 +1,4 @@
-import { BATCH_LIMITS, MSG, SPEED_PRESETS, VOICES } from '../shared/constants.js';
+import { MSG, SPEED_PRESETS, VOICES, resolveCachePolicy } from '../shared/constants.js';
 import { formatResetCountdown } from '../shared/quota-manager.js';
 
 const els = {
@@ -12,6 +12,9 @@ const els = {
   paidLiteText: document.getElementById('paidLiteText'),
   cacheStats: document.getElementById('cacheStats'),
   clearCacheBtn: document.getElementById('clearCacheBtn'),
+  cacheMaxMb: document.getElementById('cacheMaxMb'),
+  cacheTtlEnabled: document.getElementById('cacheTtlEnabled'),
+  cacheTtlHours: document.getElementById('cacheTtlHours'),
   freeApiKey: document.getElementById('freeApiKey'),
   paidApiKey: document.getElementById('paidApiKey'),
   allowPaidFallback: document.getElementById('allowPaidFallback'),
@@ -90,12 +93,16 @@ async function savePatch(patch) {
 async function refreshCacheStats() {
   try {
     const stats = await chrome.runtime.sendMessage({ type: MSG.GET_CACHE_STATS });
+    const policy = resolveCachePolicy({
+      cacheMaxMb: els.cacheMaxMb.value,
+      cacheTtlEnabled: els.cacheTtlEnabled.checked,
+      cacheTtlHours: els.cacheTtlHours.value,
+    });
     if (stats?.ok) {
-      const maxMb = Math.round(BATCH_LIMITS.DEFAULT_CACHE_MAX_BYTES / (1024 * 1024));
       const label = stats.count === 1 ? 'chapter' : 'chapters';
-      els.cacheStats.textContent = `Cache: ${stats.count} ${label} (${formatBytes(stats.totalBytes)} / ${maxMb} MB)`;
+      els.cacheStats.textContent = `Cache: ${stats.count} ${label} (${formatBytes(stats.totalBytes)} / ${policy.maxMb} MB)`;
     } else {
-      els.cacheStats.textContent = 'Cache: 0 chapters (0.0 MB)';
+      els.cacheStats.textContent = `Cache: 0 chapters (0.0 MB / ${policy.maxMb} MB)`;
     }
   } catch {
     els.cacheStats.textContent = 'Cache: unavailable';
@@ -116,6 +123,11 @@ async function init() {
     els.speed.value = String(s.speed ?? 1.0);
     els.autoScroll.checked = s.autoScroll !== false;
     els.continueInfiniteScroll.checked = Boolean(s.continueInfiniteScroll);
+    const cachePolicy = resolveCachePolicy(s);
+    els.cacheMaxMb.value = String(cachePolicy.maxMb);
+    els.cacheTtlEnabled.checked = cachePolicy.ttlEnabled;
+    els.cacheTtlHours.value = String(cachePolicy.ttlHours);
+    els.cacheTtlHours.disabled = !cachePolicy.ttlEnabled;
     renderQuota(res.quotaState);
   }
 
@@ -160,6 +172,27 @@ async function init() {
   els.continueInfiniteScroll.addEventListener('change', () =>
     savePatch({ continueInfiniteScroll: els.continueInfiniteScroll.checked })
   );
+
+  const saveCachePolicy = async () => {
+    const policy = resolveCachePolicy({
+      cacheMaxMb: els.cacheMaxMb.value,
+      cacheTtlEnabled: els.cacheTtlEnabled.checked,
+      cacheTtlHours: els.cacheTtlHours.value,
+    });
+    els.cacheMaxMb.value = String(policy.maxMb);
+    els.cacheTtlHours.value = String(policy.ttlHours);
+    els.cacheTtlHours.disabled = !policy.ttlEnabled;
+    await savePatch({
+      cacheMaxMb: policy.maxMb,
+      cacheTtlEnabled: policy.ttlEnabled,
+      cacheTtlHours: policy.ttlHours,
+    });
+    await refreshCacheStats();
+  };
+
+  els.cacheMaxMb.addEventListener('change', saveCachePolicy);
+  els.cacheTtlEnabled.addEventListener('change', saveCachePolicy);
+  els.cacheTtlHours.addEventListener('change', saveCachePolicy);
 
   els.clearCacheBtn.addEventListener('click', async () => {
     const res = await chrome.runtime.sendMessage({ type: MSG.CLEAR_CACHE });

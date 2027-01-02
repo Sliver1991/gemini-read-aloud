@@ -11,7 +11,7 @@ import {
   buildEstimatedAlignment,
   lookupCharTime,
 } from '../shared/audio-aligner.js';
-import { clearCache, getCachedBatch, getCacheStats, putCachedBatch } from './cache.js';
+import { clearCache, evictToLimit, getCachedBatch, getCacheStats, putCachedBatch } from './cache.js';
 import { streamTtsWithFallback } from './gemini-tts.js';
 import { AudioPlayer } from './audio-player.js';
 
@@ -81,6 +81,7 @@ async function handlePlayBatch(msg) {
     batch,
     voiceName,
     voiceSecPerWeight = 1.0,
+    cachePolicy = {},
     candidates,
     speed,
     seekParaIndex,
@@ -105,7 +106,7 @@ async function handlePlayBatch(msg) {
   abortActiveStream();
 
   // 1. Check IndexedDB cache first (model-agnostic!)
-  const cached = await getCachedBatch(batchKey).catch(() => null);
+  const cached = await getCachedBatch(batchKey, cachePolicy).catch(() => null);
   if (cached?.wavBlob) {
     currentAlignment = cached.alignment || null;
     let startSec = Number.isFinite(explicitSeekSec) ? explicitSeekSec : 0;
@@ -416,13 +417,16 @@ async function handlePlayBatch(msg) {
     currentAlignment = alignment;
 
     // Save to IndexedDB (model-agnostic cache key)
-    putCachedBatch({
-      key: batchKey,
-      wavBlob: fullWavBlob,
-      durationSec: totalDurationSec,
-      alignment,
-      tierId: result.tierId,
-    }).catch((err) => console.warn('[GeminiReadAloud] Cache write failed:', err));
+    putCachedBatch(
+      {
+        key: batchKey,
+        wavBlob: fullWavBlob,
+        durationSec: totalDurationSec,
+        alignment,
+        tierId: result.tierId,
+      },
+      cachePolicy
+    ).catch((err) => console.warn('[GeminiReadAloud] Cache write failed:', err));
 
     // Upgrade player to full WAV for instant gapless seeking (or apply deferred forward seek)
     if (pendingSeek !== null) {
@@ -480,8 +484,8 @@ async function handlePlayBatch(msg) {
   }
 }
 
-async function handlePrefetchBatch({ batchKey, batch, voiceName, candidates }) {
-  const existing = await getCachedBatch(batchKey).catch(() => null);
+async function handlePrefetchBatch({ batchKey, batch, voiceName, candidates, cachePolicy = {} }) {
+  const existing = await getCachedBatch(batchKey, cachePolicy).catch(() => null);
   if (existing?.wavBlob) {
     notifyBackground({ type: MSG.OFFSCREEN_PREFETCH_DONE, batchKey, source: 'cached' });
     return { ok: true, source: 'cached' };
@@ -522,13 +526,16 @@ async function handlePrefetchBatch({ batchKey, batch, voiceName, candidates }) {
     });
     const alignment = alignBatch(batch.items, silences, totalDurationSec);
 
-    await putCachedBatch({
-      key: batchKey,
-      wavBlob: new Blob([fullWavBytes], { type: 'audio/wav' }),
-      durationSec: totalDurationSec,
-      alignment,
-      tierId: result.tierId,
-    });
+    await putCachedBatch(
+      {
+        key: batchKey,
+        wavBlob: new Blob([fullWavBytes], { type: 'audio/wav' }),
+        durationSec: totalDurationSec,
+        alignment,
+        tierId: result.tierId,
+      },
+      cachePolicy
+    );
 
     notifyBackground({
       type: MSG.OFFSCREEN_QUOTA_EVENT,
@@ -649,7 +656,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         player.setMetadata(msg.metadata);
         return { ok: true };
       case MSG.OFFSCREEN_GET_CACHE_STATS:
-        return { ok: true, ...(await getCacheStats()) };
+        return { ok: true, ...(await getCacheStats(msg.cachePolicy || {})) };
+      case MSG.OFFSCREEN_APPLY_CACHE_POLICY:
+        return { ok: true, ...(await evictToLimit(msg.cachePolicy || {})) };
       case MSG.OFFSCREEN_CLEAR_CACHE:
         await clearCache();
         return { ok: true };

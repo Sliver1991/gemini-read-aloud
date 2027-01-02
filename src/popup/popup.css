@@ -207,6 +207,69 @@ h2 {
   color: var(--muted);
 }
 
+.cache-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.cache-ctrl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.cache-ttl-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.cache-ttl-label input {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.cache-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cache-input-group input[type="number"] {
+  width: 68px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: inherit;
+  text-align: right;
+  outline: none;
+}
+
+.cache-input-group input[type="number"]:focus {
+  border-color: var(--accent);
+}
+
+.cache-input-group input[type="number"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cache-input-group .unit {
+  width: 20px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .link-btn {
   all: unset;
   font-size: 11.5px;

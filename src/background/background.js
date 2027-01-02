@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, MSG, STORAGE_KEYS } from '../shared/constants.js';
+import { DEFAULT_SETTINGS, MSG, STORAGE_KEYS, resolveCachePolicy } from '../shared/constants.js';
 import { computeBatchHash, createForwardBatch } from '../shared/chunker.js';
 import {
   normalizeQuotaState,
@@ -236,6 +236,7 @@ async function handlePlayFrom(msg, sender) {
     batch,
     voiceName,
     voiceSecPerWeight,
+    cachePolicy: resolveCachePolicy(settings),
     speed,
     candidates,
     seekParaIndex: msg.seekParaIndex ?? msg.startParaIndex ?? 0,
@@ -277,6 +278,7 @@ async function handlePrefetchFrom(msg) {
     batchKey,
     batch,
     voiceName,
+    cachePolicy: resolveCachePolicy(settings),
     candidates: allowedCandidates,
   });
 }
@@ -397,7 +399,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case MSG.SAVE_SETTINGS: {
-        const updated = await saveSettings(msg.patch || {});
+        const patch = msg.patch || {};
+        const updated = await saveSettings(patch);
+        if ('cacheMaxMb' in patch || 'cacheTtlEnabled' in patch || 'cacheTtlHours' in patch) {
+          await sendToOffscreen({
+            type: MSG.OFFSCREEN_APPLY_CACHE_POLICY,
+            cachePolicy: resolveCachePolicy(updated),
+          }).catch(() => {});
+        }
         const quotaState = await getQuotaState();
         broadcastQuotaUpdate(quotaState);
         return { ok: true, settings: updated, quotaState };
@@ -458,8 +467,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ok: true };
       }
 
-      case MSG.GET_CACHE_STATS:
-        return await sendToOffscreen({ type: MSG.OFFSCREEN_GET_CACHE_STATS });
+      case MSG.GET_CACHE_STATS: {
+        const settings = await getSettings();
+        return await sendToOffscreen({
+          type: MSG.OFFSCREEN_GET_CACHE_STATS,
+          cachePolicy: resolveCachePolicy(settings),
+        });
+      }
 
       case MSG.CLEAR_CACHE:
         return await sendToOffscreen({ type: MSG.OFFSCREEN_CLEAR_CACHE });
